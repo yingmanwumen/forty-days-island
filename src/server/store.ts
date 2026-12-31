@@ -1,6 +1,8 @@
 import fs from 'node:fs';
 import path from 'node:path';
 import type { GameRun, RunSummary } from '../shared/types.js';
+import { ensureDfState } from './dfSystems.js';
+import { ensureRomanceState } from './romance.js';
 
 const SAFE_ID_RE = /^[a-zA-Z0-9_-]{1,80}$/;
 
@@ -19,6 +21,8 @@ export function summarizeRun(run: GameRun): RunSummary {
     defaultModelId: run.config.defaultModelId,
     defaultEffort: run.config.defaultEffort,
     scenario: run.config.scenario,
+    worldName: run.world?.worldName,
+    biomeName: run.world?.biomeName,
     totalTokens: run.usage.totalTokens,
     endingArchetype: run.ending?.archetype,
   };
@@ -87,6 +91,11 @@ export class RunStore {
       if (typeof run.meddlingCount !== 'number' || !Number.isFinite(run.meddlingCount)) {
         run.meddlingCount = 0;
       }
+      if (!Array.isArray(run.recentRandomEventIds)) {
+        run.recentRandomEventIds = [];
+      }
+      ensureRomanceState(run);
+      ensureDfState(run);
       return run;
     } catch {
       return null;

@@ -1,6 +1,8 @@
 import type {
   ActionType,
   AgyModelFamily,
+  CampFaction,
+  CampStructure,
   DayEvent,
   DayEventKind,
   DaySnapshot,
@@ -8,6 +10,7 @@ import type {
   GameRun,
   GodIntervention,
   Inventory,
+  IslandArtifact,
   IslandEra,
   LegendEntry,
   MoodType,
@@ -35,6 +38,8 @@ export const MOOD_LABELS: Record<MoodType, { label: string; tone: string }> = {
   fanatic: { label: '狂热', tone: '#c084fc' },
   desperate: { label: '绝望', tone: '#cf3a2c' },
   triumphant: { label: '得意', tone: '#e5b84b' },
+  smitten: { label: '迷恋', tone: '#fb7185' },
+  heartbroken: { label: '心碎', tone: '#e11d48' },
 };
 
 export const ACTION_LABELS: Record<ActionType, string> = {
@@ -48,6 +53,14 @@ export const ACTION_LABELS: Record<ActionType, string> = {
   spread_rumor: '散播流言',
   accuse: '当众指控',
   rest: '休整静养',
+  flirt: '调情示爱',
+  intimate: '私会缠绵',
+  marry: '营火成婚',
+  breakup: '决裂断情',
+  build: '筑造设施',
+  explore: '探索废墟',
+  treat: '救治伤病',
+  ritual: '秘仪结社',
 };
 
 export const EVENT_KIND_META: Record<
@@ -65,6 +78,13 @@ export const EVENT_KIND_META: Record<
   death: { label: '陨落', color: '#cf3a2c', bg: 'rgba(207, 58, 44, 0.24)', stamped: true },
   god: { label: '暗箱', color: '#c49bff', bg: 'rgba(167, 107, 247, 0.24)', stamped: true },
   error: { label: '故障', color: '#d9622b', bg: 'rgba(217, 98, 43, 0.2)' },
+  romance: { label: '情欲', color: '#fb7185', bg: 'rgba(251, 113, 133, 0.18)' },
+  scandal: { label: '修罗场', color: '#f43f5e', bg: 'rgba(244, 63, 94, 0.24)', stamped: true },
+  random: { label: '奇遇', color: '#eab308', bg: 'rgba(234, 179, 8, 0.17)' },
+  structure: { label: '筑造', color: '#34d399', bg: 'rgba(52, 211, 153, 0.16)' },
+  artifact: { label: '遗物', color: '#f59e0b', bg: 'rgba(245, 158, 11, 0.2)', stamped: true },
+  disease: { label: '疫病', color: '#84cc16', bg: 'rgba(132, 204, 22, 0.2)', stamped: true },
+  ritual: { label: '秘仪', color: '#c084fc', bg: 'rgba(192, 132, 252, 0.18)' },
 };
 
 export const RUN_STATUS_META: Record<
@@ -167,6 +187,9 @@ export interface TheaterViewState {
   leaderId?: string;
   era?: IslandEra;
   villagers: VillagerState[];
+  structures: CampStructure[];
+  artifacts: IslandArtifact[];
+  factions: CampFaction[];
   events: DayEvent[];
   inscriptions: StoneInscription[];
   rumors: RumorRecord[];
@@ -184,6 +207,9 @@ export function deriveTheaterView(
   liveAppliedInterventions: GodIntervention[],
 ): TheaterViewState {
   const allLegends = run.legends ?? [];
+  const runStructures = run.structures ?? [];
+  const runArtifacts = run.artifacts ?? [];
+  const runFactions = run.factions ?? [];
 
   if (replayDay !== null) {
     const snap: DaySnapshot | undefined = run.history.find(
@@ -199,6 +225,9 @@ export function deriveTheaterView(
         leaderId: snap.leaderId,
         era: snap.era ?? run.era,
         villagers: snap.villagers,
+        structures: snap.structures ?? runStructures,
+        artifacts: snap.artifacts ?? runArtifacts,
+        factions: snap.factions ?? runFactions,
         events: snap.events,
         inscriptions: run.inscriptions.filter((ins) => ins.day <= snap.day),
         rumors: run.rumors.filter((r) => r.day <= snap.day),
@@ -225,6 +254,9 @@ export function deriveTheaterView(
       leaderId: run.leaderId,
       era: run.era,
       villagers: run.villagers,
+      structures: runStructures,
+      artifacts: runArtifacts,
+      factions: runFactions,
       events: liveEvents,
       inscriptions: run.inscriptions,
       rumors: run.rumors,
@@ -250,6 +282,9 @@ export function deriveTheaterView(
       leaderId: run.leaderId,
       era: run.era,
       villagers: run.villagers,
+      structures: runStructures,
+      artifacts: runArtifacts,
+      factions: runFactions,
       events: liveEvents,
       inscriptions: run.inscriptions,
       rumors: run.rumors,
@@ -269,6 +304,9 @@ export function deriveTheaterView(
     leaderId: run.leaderId,
     era: run.era,
     villagers: run.villagers,
+    structures: runStructures,
+    artifacts: runArtifacts,
+    factions: runFactions,
     events: latestSnap && latestSnap.day === run.currentDay ? latestSnap.events : [],
     inscriptions: run.inscriptions,
     rumors: run.rumors,

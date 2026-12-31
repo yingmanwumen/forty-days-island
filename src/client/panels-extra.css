@@ -1,0 +1,1403 @@
+/* =========================================================
+   THEATER PANELS EXTRA — 废土情欲、矮人要塞创世、筑造遗物与结社面板扩展
+   Performance-safe: NO backdrop-filter: blur, NO SVG feTurbulence
+   ========================================================= */
+
+/* =========================================================
+   1. SHARED BADGES, STAMPS & MUTATOR CHIPS
+   ========================================================= */
+.pe-stamp-rose {
+  color: #fda4af;
+  background: rgba(225, 29, 72, 0.16);
+  border-color: rgba(251, 113, 133, 0.55);
+}
+
+.pe-stamp-scarlet {
+  color: #ffe4e6;
+  background: rgba(244, 63, 94, 0.28);
+  border-color: #f43f5e;
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.35);
+}
+
+.pe-stamp-gold {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.6);
+}
+
+.pe-stamp-verdigris {
+  color: #6ee7b7;
+  background: rgba(52, 211, 153, 0.15);
+  border-color: rgba(52, 211, 153, 0.55);
+}
+
+.pe-stamp-toxic {
+  color: #bef264;
+  background: rgba(132, 204, 22, 0.18);
+  border-color: rgba(132, 204, 22, 0.62);
+}
+
+.pe-stamp-occult {
+  color: #e9d5ff;
+  background: rgba(192, 132, 252, 0.18);
+  border-color: rgba(192, 132, 252, 0.58);
+}
+
+.pe-secret-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid rgba(167, 107, 247, 0.6);
+  background: rgba(167, 107, 247, 0.18);
+  color: #d8b4fe;
+  font-size: 0.72rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+}
+
+.pe-gender-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 1px 6px;
+  border-radius: 2px;
+  border: 1px solid var(--line-strong);
+  background: rgba(236, 225, 201, 0.06);
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.pe-gender-badge.gender-f {
+  border-color: rgba(251, 113, 133, 0.48);
+  background: rgba(251, 113, 133, 0.11);
+  color: #fda4af;
+}
+
+.pe-gender-badge.gender-m {
+  border-color: rgba(96, 165, 250, 0.48);
+  background: rgba(96, 165, 250, 0.11);
+  color: #93c5fd;
+}
+
+.pe-gender-badge.gender-nb {
+  border-color: rgba(192, 132, 252, 0.48);
+  background: rgba(192, 132, 252, 0.11);
+  color: #d8b4fe;
+}
+
+.pe-faction-origin-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid rgba(214, 161, 39, 0.42);
+  background: rgba(214, 161, 39, 0.11);
+  color: #ecc667;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.pe-mutator-chip {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 3px 8px;
+  border-radius: 3px;
+  border: 1px solid rgba(214, 161, 39, 0.42);
+  background: rgba(214, 161, 39, 0.1);
+  color: #f3d27d;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+/* =========================================================
+   2. RELATIONSHIP WEB UPGRADES (TRUST + FACTION / ROMANCE + SHURABA)
+   ========================================================= */
+.pe-rel-toolbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pe-rel-mode-switch {
+  width: 100%;
+  display: grid;
+  grid-template-columns: 1fr 1fr;
+}
+
+.pe-rel-mode-switch .seg-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 5px;
+  padding: 6px 8px;
+  font-size: 0.79rem;
+}
+
+.pe-rel-mode-switch .seg-option.active.romance-mode {
+  color: #fda4af;
+  box-shadow: inset 0 0 0 1px rgba(251, 113, 133, 0.55);
+  background: rgba(225, 29, 72, 0.16);
+}
+
+.pe-rel-mini-count {
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(244, 63, 94, 0.25);
+  color: #fecdd3;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+.pe-rel-line-swatch {
+  display: inline-block;
+  width: 18px;
+  height: 0;
+  border-top: 2px solid;
+}
+
+.pe-rel-line-swatch.spouse {
+  height: 5px;
+  border-top: 1.8px solid #f5c542;
+  border-bottom: 1.8px solid #fde68a;
+}
+
+.pe-rel-line-swatch.lover {
+  border-top: 2.5px solid #e11d48;
+}
+
+.pe-rel-line-swatch.crush {
+  border-top: 2px solid #fb7185;
+}
+
+.pe-rel-line-swatch.rift {
+  border-top: 2px dashed #818cf8;
+}
+
+.pe-rel-line-swatch.scandal {
+  border-top: 2.5px dashed #f43f5e;
+}
+
+.pe-rel-ring-swatch {
+  display: inline-block;
+  width: 11px;
+  height: 11px;
+  border-radius: 50%;
+  border: 2px dashed #34d399;
+}
+
+.pe-rel-web-svg.romance-bg {
+  background: radial-gradient(
+    circle at 50% 50%,
+    rgba(42, 18, 26, 0.88) 0%,
+    rgba(13, 11, 13, 0.97) 100%
+  );
+  border-color: rgba(251, 113, 133, 0.28);
+}
+
+.pe-rel-focus-card.romance-focus {
+  border-left-color: #e11d48;
+}
+
+.pe-rel-focus-badges {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.pe-rel-bond-pos-love {
+  color: #fda4af;
+}
+
+.pe-rel-bond-neg-love {
+  color: #a5b4fc;
+}
+
+.pe-faction-legend {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pe-faction-legend-title {
+  font-family: var(--font-serif);
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: var(--ink-secondary);
+}
+
+.pe-faction-chips {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-faction-chip {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: rgba(236, 225, 201, 0.03);
+  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--fac-color, #a76bf7);
+  font-size: 0.78rem;
+}
+
+.pe-faction-chip-name {
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.pe-faction-chip-creed {
+  color: var(--ink-muted);
+  font-size: 0.74rem;
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.pe-faction-chip-count {
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  flex: none;
+}
+
+/* Island Romance Dossier Card */
+.pe-romance-dossier {
+  padding: 12px 13px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(
+    165deg,
+    rgba(225, 29, 72, 0.09) 0%,
+    rgba(16, 17, 13, 0.96) 62%
+  );
+  border: 1px solid rgba(251, 113, 133, 0.34);
+  border-top: 2.5px solid #e11d48;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.pe-romance-dossier-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pe-romance-dossier-title {
+  font-family: var(--font-serif);
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: #fecdd3;
+}
+
+.pe-dossier-group {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding-top: 7px;
+  border-top: 1px dashed rgba(251, 113, 133, 0.22);
+}
+
+.pe-dossier-group:first-of-type {
+  padding-top: 0;
+  border-top: none;
+}
+
+.pe-dossier-subhead {
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--ink-secondary);
+  letter-spacing: 0.03em;
+}
+
+.pe-couple-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pe-couple-row {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 5px 8px;
+  border-radius: 3px;
+  background: rgba(13, 14, 11, 0.74);
+  border: 1px solid var(--line-subtle);
+  font-size: var(--text-sm);
+}
+
+.pe-couple-row.spouse-row {
+  border-left: 2.5px solid #f5c542;
+}
+
+.pe-couple-row.lover-row {
+  border-left: 2.5px solid #fb7185;
+}
+
+.pe-couple-row.scandal-row {
+  border-left: 2.5px solid #f43f5e;
+  background: rgba(244, 63, 94, 0.09);
+}
+
+.pe-couple-row.pregnancy-row {
+  border-left: 2.5px solid #fbbf24;
+  background: rgba(251, 191, 36, 0.07);
+}
+
+.pe-couple-meta {
+  margin-left: auto;
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.pe-affair-pill {
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(244, 63, 94, 0.22);
+  border: 1px solid rgba(244, 63, 94, 0.65);
+  color: #fecdd3;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+/* =========================================================
+   3. MIND INSPECTOR UPGRADES
+   ========================================================= */
+.pe-identity-tags {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px;
+  margin-top: 2px;
+}
+
+.pe-backstory {
+  padding: 8px 11px;
+  border-radius: var(--radius-sm);
+  background: rgba(236, 225, 201, 0.035);
+  border: 1px solid var(--line-subtle);
+  border-left: 2.5px solid rgba(214, 161, 39, 0.55);
+  font-size: var(--text-sm);
+}
+
+.pe-backstory summary {
+  cursor: pointer;
+  list-style: none;
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.pe-backstory summary::-webkit-details-marker {
+  display: none;
+}
+
+.pe-backstory-kicker {
+  flex: none;
+  font-size: 0.73rem;
+  color: var(--accent-ochre);
+  font-weight: 700;
+}
+
+.pe-backstory-preview {
+  flex: 1;
+  min-width: 0;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-weight: 400;
+  color: var(--ink-muted);
+}
+
+.pe-backstory[open] .pe-backstory-preview {
+  display: none;
+}
+
+.pe-backstory-caret {
+  flex: none;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.pe-backstory-body {
+  margin-top: 6px;
+  padding-top: 6px;
+  border-top: 1px dashed var(--line-subtle);
+  color: var(--ink-secondary);
+  line-height: 1.55;
+}
+
+/* Romance, Conditions, Faction & Artifacts Block */
+.pe-status-bundle {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pe-bonds-strip {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-bond-line {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding: 6px 9px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  font-size: var(--text-sm);
+}
+
+.pe-bond-line.spouse {
+  border-left: 3px solid #f5c542;
+  background: rgba(245, 197, 66, 0.06);
+}
+
+.pe-bond-line.lovers {
+  border-left: 3px solid #fb7185;
+  background: rgba(251, 113, 133, 0.06);
+}
+
+.pe-bond-line.pregnant {
+  border-left: 3px solid #fbbf24;
+  background: rgba(251, 191, 36, 0.08);
+}
+
+.pe-bond-key {
+  color: var(--ink-secondary);
+  font-weight: 600;
+}
+
+.pe-bond-day {
+  color: var(--ink-muted);
+  font-size: 0.76rem;
+}
+
+.pe-condition-strip {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-cond-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 3px;
+  border: 1px solid;
+  font-size: 0.77rem;
+  font-weight: 700;
+}
+
+.pe-cond-badge.cond-salt_fever {
+  color: #bef264;
+  background: rgba(132, 204, 22, 0.16);
+  border-color: rgba(132, 204, 22, 0.6);
+}
+
+.pe-cond-badge.cond-injured {
+  color: #fca5a5;
+  background: rgba(207, 58, 44, 0.18);
+  border-color: rgba(239, 68, 68, 0.6);
+}
+
+.pe-cond-badge.cond-paranoia_rot {
+  color: #d8b4fe;
+  background: rgba(167, 107, 247, 0.16);
+  border-color: rgba(192, 132, 252, 0.58);
+}
+
+.pe-cond-badge.cond-lovesick {
+  color: #fda4af;
+  background: rgba(251, 113, 133, 0.15);
+  border-color: rgba(251, 113, 133, 0.55);
+}
+
+.pe-cond-badge.cond-blessed {
+  color: #fcd34d;
+  background: rgba(245, 158, 11, 0.16);
+  border-color: rgba(245, 158, 11, 0.58);
+}
+
+.pe-cond-badge.cond-pregnant {
+  color: #fde68a;
+  background: rgba(251, 191, 36, 0.15);
+  border-color: rgba(251, 191, 36, 0.55);
+}
+
+.pe-faction-card {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--fac-color, #c084fc);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pe-faction-card-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-sm);
+}
+
+.pe-faction-dot {
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.pe-faction-creed {
+  font-size: 0.77rem;
+  color: var(--ink-muted);
+}
+
+.pe-artifact-list {
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.pe-artifact-card {
+  padding: 8px 10px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(
+    145deg,
+    rgba(245, 158, 11, 0.11) 0%,
+    rgba(16, 17, 13, 0.96) 72%
+  );
+  border: 1px solid rgba(245, 158, 11, 0.45);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pe-artifact-head {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  font-size: var(--text-sm);
+}
+
+.pe-artifact-glyph {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  border-radius: 3px;
+  background: rgba(245, 158, 11, 0.2);
+  border: 1px solid rgba(245, 158, 11, 0.55);
+  color: #fcd34d;
+  font-size: 0.82rem;
+  flex: none;
+}
+
+.pe-artifact-name {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: #fde68a;
+}
+
+.pe-artifact-effect {
+  font-size: 0.77rem;
+  color: #fbbf24;
+}
+
+.pe-artifact-story {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+/* Dual-Axis Relationship Matrix (Trust + Romance) */
+.pe-dual-rel-list {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pe-dual-rel-row {
+  display: grid;
+  grid-template-columns: 98px 1fr;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 8px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+}
+
+.pe-dual-rel-row.is-spouse {
+  border-color: rgba(245, 197, 66, 0.42);
+}
+
+.pe-dual-rel-row.is-lover {
+  border-color: rgba(251, 113, 133, 0.4);
+}
+
+.pe-dual-name-cell {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.pe-dual-rel-badges {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  font-size: 0.72rem;
+  padding-left: 14px;
+}
+
+.pe-dual-bars {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  min-width: 0;
+}
+
+.pe-axis-row {
+  display: grid;
+  grid-template-columns: 18px 1fr 34px;
+  align-items: center;
+  gap: 6px;
+}
+
+.pe-axis-tag {
+  font-size: 0.7rem;
+  font-weight: 700;
+  color: var(--ink-muted);
+  text-align: center;
+}
+
+.pe-axis-tag.love {
+  color: #fb7185;
+}
+
+.pe-bar-track {
+  position: relative;
+  height: 6px;
+  border-radius: 2px;
+  background: rgba(236, 225, 201, 0.06);
+  border: 1px solid rgba(236, 225, 201, 0.1);
+}
+
+.pe-bar-fill {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+}
+
+.pe-bar-fill.trust-pos {
+  background: var(--accent-olive);
+}
+
+.pe-bar-fill.trust-neg {
+  background: var(--accent-crimson);
+}
+
+.pe-bar-fill.love-pos {
+  background: #fb7185;
+}
+
+.pe-bar-fill.love-neg {
+  background: #6366f1;
+}
+
+.pe-axis-score {
+  text-align: right;
+  font-size: 0.74rem;
+  font-weight: 700;
+}
+
+.pe-axis-score.trust-pos {
+  color: #a5cb78;
+}
+
+.pe-axis-score.trust-neg {
+  color: #f07b6e;
+}
+
+.pe-axis-score.love-pos {
+  color: #fda4af;
+}
+
+.pe-axis-score.love-neg {
+  color: #a5b4fc;
+}
+
+.pe-axis-score.neutral {
+  color: var(--ink-muted);
+}
+
+/* Extended Career Stats */
+.pe-stats-extra-wrap {
+  margin-top: 8px;
+  padding-top: 8px;
+  border-top: 1px dashed var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-stats-extra-pills {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-stat-pill {
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--line-subtle);
+  background: var(--bg-inset);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+}
+
+.pe-stat-pill.hot-love {
+  border-color: rgba(251, 113, 133, 0.45);
+  background: rgba(225, 29, 72, 0.12);
+  color: #fda4af;
+}
+
+.pe-stat-pill.hot-craft {
+  border-color: rgba(52, 211, 153, 0.45);
+  background: rgba(52, 211, 153, 0.11);
+  color: #6ee7b7;
+}
+
+.pe-stat-pill.hot-occult {
+  border-color: rgba(192, 132, 252, 0.45);
+  background: rgba(192, 132, 252, 0.12);
+  color: #e9d5ff;
+}
+
+.pe-stat-pill.is-zero {
+  opacity: 0.52;
+}
+
+.pe-stats-toggle-row {
+  display: flex;
+  justify-content: flex-end;
+}
+
+/* =========================================================
+   4. CHRONICLE PANEL UPGRADES (3 TABS, DF WORLD LEGENDS, CIV)
+   ========================================================= */
+.pe-chron-tabs {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  width: 100%;
+}
+
+.pe-chron-tabs .seg-option {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 4px;
+  padding: 6px 6px;
+  font-size: 0.78rem;
+}
+
+.pe-chron-tab-badge {
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(214, 161, 39, 0.16);
+  color: #f2c95e;
+  font-size: 0.7rem;
+  font-weight: 700;
+}
+
+/* New Legend Tones */
+.legend-entry.tone-romance {
+  background: linear-gradient(
+    150deg,
+    rgba(251, 113, 133, 0.11),
+    rgba(16, 17, 13, 0.94)
+  );
+  border-color: rgba(251, 113, 133, 0.32);
+}
+
+.legend-entry.tone-scandal {
+  background: linear-gradient(
+    150deg,
+    rgba(244, 63, 94, 0.15),
+    rgba(16, 17, 13, 0.95)
+  );
+  border-color: rgba(244, 63, 94, 0.45);
+}
+
+.legend-entry.tone-discovery {
+  background: linear-gradient(
+    150deg,
+    rgba(245, 158, 11, 0.13),
+    rgba(16, 17, 13, 0.95)
+  );
+  border-color: rgba(245, 158, 11, 0.38);
+}
+
+/* World Genesis Card */
+.pe-world-card {
+  padding: 13px 14px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(
+    160deg,
+    rgba(214, 161, 39, 0.1) 0%,
+    rgba(16, 17, 13, 0.96) 65%
+  );
+  border: 1px solid rgba(214, 161, 39, 0.42);
+  border-top: 3px solid var(--accent-ochre);
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.pe-world-title-row {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pe-world-name {
+  font-family: var(--font-serif);
+  font-size: 1.12rem;
+  font-weight: 700;
+  color: #f3d27d;
+}
+
+.pe-world-seed {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.pe-world-epithet {
+  font-family: var(--font-serif);
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.pe-world-meta-tags {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-biome-tag {
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid rgba(136, 176, 168, 0.45);
+  background: rgba(136, 176, 168, 0.12);
+  color: #a7d5cc;
+  font-size: 0.76rem;
+  font-weight: 600;
+}
+
+.pe-mutator-list {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-mutator-card {
+  padding: 7px 10px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid rgba(214, 161, 39, 0.34);
+  border-left: 3px solid var(--accent-ochre);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.pe-mutator-card-head {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  color: #f3d27d;
+}
+
+.pe-mutator-card-desc {
+  font-size: 0.77rem;
+  color: var(--ink-secondary);
+}
+
+/* World Pre-History Timeline */
+.pe-history-timeline {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pe-history-item {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--hist-accent, var(--accent-ochre));
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.pe-history-head {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.pe-history-year {
+  color: var(--accent-ochre);
+  font-weight: 700;
+}
+
+.pe-history-tone {
+  margin-left: auto;
+  padding: 0 5px;
+  border-radius: 2px;
+  border: 1px solid currentColor;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.pe-history-title {
+  font-family: var(--font-serif);
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--ink-primary);
+}
+
+.pe-history-summary {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  line-height: 1.5;
+}
+
+/* Structures / Artifacts / Factions Cards */
+.pe-civ-list {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pe-structure-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: linear-gradient(
+    150deg,
+    rgba(52, 211, 153, 0.08) 0%,
+    rgba(16, 17, 13, 0.96) 72%
+  );
+  border: 1px solid rgba(52, 211, 153, 0.36);
+  border-left: 3px solid #34d399;
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.pe-structure-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.pe-structure-name {
+  font-family: var(--font-serif);
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: #a7f3d0;
+}
+
+.pe-structure-meta {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.pe-structure-effect {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.pe-cult-card {
+  padding: 10px 12px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  border-left: 3.5px solid var(--fac-color, #c084fc);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.pe-cult-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+}
+
+.pe-cult-name {
+  font-family: var(--font-serif);
+  font-size: var(--text-body);
+  font-weight: 700;
+  color: var(--ink-primary);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+}
+
+.pe-cult-creed {
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+  line-height: 1.48;
+}
+
+.pe-member-chips {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+  padding-top: 4px;
+  border-top: 1px dashed var(--line-subtle);
+}
+
+.pe-member-chip {
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--line-strong);
+  background: rgba(236, 225, 201, 0.05);
+  color: var(--ink-primary);
+  font-size: 0.75rem;
+}
+
+.pe-member-chip:hover {
+  border-color: var(--accent-ochre);
+  color: #f3d27d;
+}
+
+/* =========================================================
+   5. FEED PANEL UPGRADES (FILTER CAPSULES & RICH EVENT CARDS)
+   ========================================================= */
+.pe-feed-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-filter-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--line-subtle);
+  background: var(--bg-inset);
+  color: var(--ink-secondary);
+  font-size: 0.76rem;
+  font-weight: 600;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.pe-filter-pill:hover {
+  border-color: var(--line-strong);
+  color: var(--ink-primary);
+}
+
+.pe-filter-pill.active {
+  border-color: var(--accent-ochre);
+  background: rgba(214, 161, 39, 0.16);
+  color: #f4d378;
+}
+
+.pe-filter-pill.active.filter-romance {
+  border-color: #fb7185;
+  background: rgba(225, 29, 72, 0.18);
+  color: #fecdd3;
+}
+
+.pe-filter-pill.active.filter-craft {
+  border-color: #34d399;
+  background: rgba(52, 211, 153, 0.16);
+  color: #a7f3d0;
+}
+
+.pe-filter-pill.active.filter-occult {
+  border-color: #c084fc;
+  background: rgba(192, 132, 252, 0.18);
+  color: #e9d5ff;
+}
+
+.pe-filter-count {
+  padding: 0 4px;
+  border-radius: 2px;
+  background: rgba(236, 225, 201, 0.08);
+  font-size: 0.7rem;
+}
+
+/* Visually Distinct Event Card Accents */
+.event-item.event-kind-romance {
+  background: linear-gradient(
+    140deg,
+    rgba(251, 113, 133, 0.1) 0%,
+    rgba(16, 17, 13, 0.96) 65%
+  );
+  border-color: rgba(251, 113, 133, 0.42);
+  border-left: 3.5px solid #fb7185;
+}
+
+.event-item.event-kind-scandal {
+  background: linear-gradient(
+    140deg,
+    rgba(244, 63, 94, 0.18) 0%,
+    rgba(28, 12, 16, 0.96) 65%
+  );
+  border-color: rgba(244, 63, 94, 0.68);
+  border-left: 4px solid #f43f5e;
+  box-shadow: inset 0 0 0 1px rgba(244, 63, 94, 0.16);
+}
+
+.event-item.event-kind-artifact {
+  background: linear-gradient(
+    140deg,
+    rgba(245, 158, 11, 0.14) 0%,
+    rgba(18, 16, 11, 0.96) 68%
+  );
+  border-color: rgba(245, 158, 11, 0.58);
+  border-left: 3.5px solid #f59e0b;
+}
+
+.event-item.event-kind-structure {
+  background: linear-gradient(
+    140deg,
+    rgba(52, 211, 153, 0.1) 0%,
+    rgba(14, 18, 15, 0.96) 68%
+  );
+  border-color: rgba(52, 211, 153, 0.44);
+  border-left: 3.5px solid #34d399;
+}
+
+.event-item.event-kind-disease {
+  background: linear-gradient(
+    140deg,
+    rgba(132, 204, 22, 0.13) 0%,
+    rgba(15, 18, 11, 0.96) 68%
+  );
+  border-color: rgba(132, 204, 22, 0.56);
+  border-left: 4px solid #84cc16;
+}
+
+.event-item.event-kind-ritual {
+  background: linear-gradient(
+    140deg,
+    rgba(192, 132, 252, 0.12) 0%,
+    rgba(18, 14, 22, 0.96) 68%
+  );
+  border-color: rgba(192, 132, 252, 0.46);
+  border-left: 3.5px solid #c084fc;
+}
+
+.event-item.event-kind-random {
+  background: linear-gradient(
+    140deg,
+    rgba(234, 179, 8, 0.11) 0%,
+    rgba(17, 16, 12, 0.96) 68%
+  );
+  border-color: rgba(234, 179, 8, 0.42);
+  border-left: 3.5px solid #eab308;
+}
+
+.pe-scandal-burst {
+  display: inline-flex;
+  align-items: center;
+  gap: 3px;
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1.5px solid #fb7185;
+  background: rgba(244, 63, 94, 0.28);
+  color: #ffe4e6;
+  font-size: 0.74rem;
+  font-weight: 800;
+  letter-spacing: 0.05em;
+  transform: rotate(-1.5deg);
+}
+
+/* =========================================================
+   6. ENDING MODAL UPGRADES (WORLD BANNER & CIVILIZATION LEGACY)
+   ========================================================= */
+.pe-ending-world-banner {
+  margin-top: 6px;
+  padding: 8px 12px;
+  border-radius: var(--radius-sm);
+  background: rgba(16, 17, 13, 0.85);
+  border: 1px solid rgba(214, 161, 39, 0.36);
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  width: 100%;
+}
+
+.pe-ending-world-line {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  flex-wrap: wrap;
+  gap: 7px;
+  font-size: var(--text-sm);
+}
+
+.pe-ending-world-name {
+  font-family: var(--font-serif);
+  font-weight: 700;
+  color: #f3d27d;
+}
+
+.pe-ending-world-epithet {
+  color: var(--ink-secondary);
+}
+
+.pe-ending-mutators {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: center;
+  gap: 5px;
+}
+
+.pe-legacy-section {
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.pe-legacy-section .sub-heading {
+  margin-bottom: 0;
+}
+
+.pe-legacy-grid {
+  display: grid;
+  grid-template-columns: repeat(5, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.pe-legacy-cell {
+  padding: 9px 7px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  text-align: center;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.pe-legacy-cell.love {
+  border-top: 2px solid #fb7185;
+}
+
+.pe-legacy-cell.scandal {
+  border-top: 2px solid #f43f5e;
+}
+
+.pe-legacy-cell.craft {
+  border-top: 2px solid #34d399;
+}
+
+.pe-legacy-cell.relic {
+  border-top: 2px solid #f59e0b;
+}
+
+.pe-legacy-cell.cult {
+  border-top: 2px solid #c084fc;
+}
+
+.pe-legacy-highlights {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.pe-legacy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 8px;
+  border-radius: 2px;
+  border: 1px solid var(--line-subtle);
+  background: rgba(236, 225, 201, 0.04);
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+}
+
+.pe-legacy-pill.craft {
+  border-color: rgba(52, 211, 153, 0.42);
+  color: #a7f3d0;
+}
+
+.pe-legacy-pill.relic {
+  border-color: rgba(245, 158, 11, 0.48);
+  color: #fde68a;
+}
+
+.pe-legacy-pill.cult {
+  border-color: rgba(192, 132, 252, 0.45);
+  color: #e9d5ff;
+}
+
+@media (max-width: 640px) {
+  .pe-legacy-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .pe-dual-rel-row {
+    grid-template-columns: 82px 1fr;
+  }
+}

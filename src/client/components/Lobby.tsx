@@ -8,6 +8,8 @@ import type {
   RosterSlotConfig,
   RunSummary,
   ScenarioId,
+  WorldBiomeId,
+  ZoneId,
 } from '../../shared/types.js';
 import {
   SCENARIO_PRESETS,
@@ -15,6 +17,12 @@ import {
   type ScenarioPreset,
   type VillagerArchetype,
 } from '../../shared/presets.js';
+import { WORLD_LORE } from '../../shared/lore.js';
+import {
+  WORLD_BIOMES,
+  generateIslandWorld,
+  getWorldZone,
+} from '../../shared/worldGen.js';
 import { createRun, deleteRun, fetchModels, fetchRuns } from '../api.js';
 import {
   EFFORT_LABELS,
@@ -26,6 +34,11 @@ import {
   shortModelLabel,
 } from '../utils.js';
 import { SquadBuilder } from './SquadBuilder.js';
+import { WorldPreviewMap } from './WorldPreviewMap.js';
+
+function randomWorldSeed(): number {
+  return Math.floor(100000 + Math.random() * 899999);
+}
 
 interface LobbyProps {
   scenarios?: ScenarioPreset[];
@@ -84,6 +97,10 @@ export function Lobby({
   const [selectedFamily, setSelectedFamily] = useState<string>('');
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>('low');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
+  const [worldBiome, setWorldBiome] = useState<WorldBiomeId | 'random'>('random');
+  const [seed, setSeed] = useState<number>(() => randomWorldSeed());
+  const [selectedPreviewZone, setSelectedPreviewZone] = useState<ZoneId | null>('campfire');
+  const [loreOpen, setLoreOpen] = useState<boolean>(true);
   const [roster, setRoster] = useState<RosterSlotConfig[]>([]);
   const [totalDays, setTotalDays] = useState<number>(40);
   const [concurrency, setConcurrency] = useState<number>(4);
@@ -92,6 +109,19 @@ export function Lobby({
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
+
+  const previewWorld = useMemo(
+    () => generateIslandWorld(seed, worldBiome),
+    [seed, worldBiome],
+  );
+
+  const activePreviewZone = useMemo(
+    () =>
+      selectedPreviewZone
+        ? getWorldZone(previewWorld, selectedPreviewZone)
+        : previewWorld.zones[0],
+    [previewWorld, selectedPreviewZone],
+  );
 
   const loadModels = async (refresh = false) => {
     setModelsLoading(true);
@@ -186,6 +216,8 @@ export function Lobby({
     const payload: Partial<GameConfig> = {
       title: title.trim() || makeDefaultTitle(),
       scenario,
+      worldBiome,
+      seed: Number.isFinite(seed) ? Math.floor(Math.abs(seed)) : randomWorldSeed(),
       totalDays: clampedDays,
       villagerCount: roster.length,
       defaultModelId: selectedModelId,
@@ -405,6 +437,200 @@ export function Lobby({
               </div>
             </div>
 
+            {/* World Lore Dossier (Collapsible) */}
+            <div className="lore-briefing-panel">
+              <div className="lore-briefing-head">
+                <div className="squad-title-group">
+                  <span className="squad-kicker">WORLD LORE</span>
+                  <h3 className="squad-heading">{WORLD_LORE.title}</h3>
+                  <span className="lore-era-tag">{WORLD_LORE.eraTag}</span>
+                </div>
+                <button
+                  type="button"
+                  className="btn-link"
+                  aria-expanded={loreOpen}
+                  onClick={() => setLoreOpen((v) => !v)}
+                >
+                  {loreOpen ? '收起档案' : '展开世界观档案'}
+                </button>
+              </div>
+              {loreOpen && (
+                <div className="lore-briefing-grid">
+                  {WORLD_LORE.lobbyBriefing.map((card) => (
+                    <article key={card.code} className="lore-card">
+                      <span className="lore-card-code num">{card.code}</span>
+                      <strong className="lore-card-title">{card.title}</strong>
+                      <p className="lore-card-body">{card.body}</p>
+                    </article>
+                  ))}
+                </div>
+              )}
+            </div>
+
+            {/* Dwarf Fortress Style Procedural World Forge */}
+            <div className="world-forge-panel">
+              <div className="world-forge-head">
+                <div className="squad-title-group">
+                  <span className="squad-kicker">WORLD FORGE</span>
+                  <h3 className="squad-heading">矮人要塞 · 随机世界锻造台</h3>
+                  <span className="world-forge-name-pill">
+                    {previewWorld.worldName} · {previewWorld.biomeName}
+                  </span>
+                </div>
+
+                <div className="world-seed-controls">
+                  <label className="seed-input-wrap">
+                    <span>种子</span>
+                    <input
+                      type="number"
+                      className="input-number compact seed-input num"
+                      value={seed}
+                      onChange={(e) => {
+                        const val = Number(e.target.value);
+                        if (Number.isFinite(val)) setSeed(Math.floor(Math.abs(val)));
+                      }}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter') {
+                          e.preventDefault();
+                        }
+                      }}
+                    />
+                  </label>
+                  <button
+                    type="button"
+                    className="btn-secondary btn-compact"
+                    onClick={() => setSeed(randomWorldSeed())}
+                  >
+                    🎲 重铸新世界
+                  </button>
+                </div>
+              </div>
+
+              {/* Biome Picker */}
+              <div
+                className="biome-picker-row"
+                role="radiogroup"
+                aria-label="生物群系选择"
+              >
+                <button
+                  type="button"
+                  role="radio"
+                  aria-checked={worldBiome === 'random'}
+                  className={`biome-chip${worldBiome === 'random' ? ' active' : ''}`}
+                  onClick={() => setWorldBiome('random')}
+                >
+                  <span className="biome-chip-top">
+                    <strong>🎲 完全随机</strong>
+                  </span>
+                  <span className="biome-chip-sub">按种子自动演化群系</span>
+                </button>
+                {WORLD_BIOMES.map((b) => {
+                  const active = worldBiome === b.id;
+                  return (
+                    <button
+                      key={b.id}
+                      type="button"
+                      role="radio"
+                      aria-checked={active}
+                      className={`biome-chip${active ? ' active' : ''}`}
+                      title={b.tagline}
+                      onClick={() => setWorldBiome(b.id)}
+                    >
+                      <span className="biome-chip-top">
+                        <i
+                          className="biome-swatch"
+                          style={{ backgroundColor: b.palette.accent }}
+                        />
+                        <strong>{b.name}</strong>
+                      </span>
+                      <span className="biome-chip-sub">{b.climateTag}</span>
+                    </button>
+                  );
+                })}
+              </div>
+
+              {/* Live Canvas Preview + DF World Dossier */}
+              <div className="world-forge-body">
+                <div className="world-forge-map-col">
+                  <WorldPreviewMap
+                    world={previewWorld}
+                    selectedZoneId={selectedPreviewZone}
+                    onSelectZone={setSelectedPreviewZone}
+                  />
+                </div>
+
+                <div className="world-forge-info-col">
+                  <div className="world-title-banner">
+                    <div className="world-title-main">
+                      <strong>{previewWorld.worldName}</strong>
+                      <span className="world-epithet">{previewWorld.epithet}</span>
+                    </div>
+                    <div className="world-title-badges">
+                      <span className="world-biome-tag">{previewWorld.biomeName}</span>
+                      <span className="world-climate-tag">{previewWorld.climateTag}</span>
+                      <span className="world-artifact-hint num">
+                        ✦ 埋藏 {previewWorld.hiddenArtifacts.length} 件传奇遗物
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Selected Procedural Landmark Detail */}
+                  {activePreviewZone && (
+                    <div className="world-zone-card">
+                      <div className="world-zone-top">
+                        <span
+                          className="world-zone-sym"
+                          style={{
+                            borderColor: activePreviewZone.accent,
+                            color: activePreviewZone.accent,
+                          }}
+                        >
+                          {activePreviewZone.symbol}
+                        </span>
+                        <strong>{activePreviewZone.name}</strong>
+                        <span className="world-zone-metrics num">
+                          隐秘 {activePreviewZone.privacy}% · 危险{' '}
+                          {activePreviewZone.hazardLevel}% · 丰度 ×
+                          {activePreviewZone.richness.toFixed(2)}
+                        </span>
+                      </div>
+                      <p className="world-zone-history">
+                        {activePreviewZone.historyLine}
+                      </p>
+                    </div>
+                  )}
+
+                  {/* World Mutators */}
+                  {previewWorld.mutators.length > 0 && (
+                    <div className="world-mutator-list">
+                      {previewWorld.mutators.map((m) => (
+                        <div key={m.id} className="world-mutator-chip">
+                          <strong>
+                            {m.icon} {m.name}
+                          </strong>
+                          <span>{m.effectSummary}</span>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {/* Dwarf Fortress Pre-History Scroll */}
+                  <div className="world-history-box">
+                    <div className="world-history-label">创世前史年表</div>
+                    <ul className="world-history-list">
+                      {previewWorld.history.map((ev) => (
+                        <li key={ev.id} className={`world-history-item tone-${ev.tone}`}>
+                          <span className="wh-year num">{ev.yearLabel}</span>
+                          <strong className="wh-title">{ev.title}</strong>
+                          <p className="wh-summary">{ev.summary}</p>
+                        </li>
+                      ))}
+                    </ul>
+                  </div>
+                </div>
+              </div>
+            </div>
+
             {/* Active Squad + AI Forge + Character Vault */}
             <SquadBuilder
               archetypes={archetypes}
@@ -590,6 +816,21 @@ export function Lobby({
                         {statusInfo.label}
                       </span>
                     </div>
+
+                    {(r.worldName || r.biomeName) && (
+                      <div className="archive-world-row">
+                        {r.worldName && (
+                          <span className="archive-world-badge">
+                            🗺 {r.worldName}
+                          </span>
+                        )}
+                        {r.biomeName && (
+                          <span className="archive-biome-badge">
+                            {r.biomeName}
+                          </span>
+                        )}
+                      </div>
+                    )}
 
                     <div className="archive-meta num">
                       <span>

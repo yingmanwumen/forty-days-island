@@ -3,10 +3,12 @@ import type {
   AgyModelFamily,
   CharacterProfile,
   EffortLevel,
+  GenderType,
   RosterSlotConfig,
   ZoneId,
 } from '../../shared/types.js';
 import { ISLAND_ZONES, ZONE_MAP } from '../../shared/island.js';
+import { WORLD_LORE } from '../../shared/lore.js';
 import type { VillagerArchetype } from '../../shared/presets.js';
 import {
   createCharacter,
@@ -58,12 +60,24 @@ interface CharacterFormDraft {
   editingId: string | null;
   name: string;
   roleTitle: string;
+  gender: GenderType;
+  faction: string;
+  backstory: string;
   startZone: ZoneId;
   personality: string;
   secretGoal: string;
   flaw: string;
   avatarColor: string;
   addToSquad: boolean;
+}
+
+const GENDER_OPTIONS: GenderType[] = ['女', '男', '非二元'];
+
+function genderBadge(gender?: GenderType): { symbol: string; cls: string } | null {
+  if (gender === '男') return { symbol: '♂', cls: 'gender-m' };
+  if (gender === '女') return { symbol: '♀', cls: 'gender-f' };
+  if (gender === '非二元') return { symbol: '⚧', cls: 'gender-nb' };
+  return null;
 }
 
 export interface SquadBuilderProps {
@@ -95,6 +109,9 @@ function archetypesToBuiltins(archetypes: VillagerArchetype[]): CharacterProfile
     id: `builtin-${String(i + 1).padStart(2, '0')}`,
     name: arch.name,
     roleTitle: arch.roleTitle,
+    gender: arch.gender,
+    faction: arch.faction,
+    backstory: arch.backstory,
     avatarColor: arch.avatarColor,
     glyph: arch.glyph || deriveGlyph(arch.name),
     personality: arch.personality,
@@ -111,6 +128,9 @@ function profileToMember(profile: CharacterProfile): SquadMember {
     characterId: profile.id,
     name: profile.name,
     roleTitle: profile.roleTitle,
+    gender: profile.gender,
+    faction: profile.faction,
+    backstory: profile.backstory,
     avatarColor: profile.avatarColor,
     glyph: profile.glyph || deriveGlyph(profile.name),
     personality: profile.personality,
@@ -126,6 +146,9 @@ function memberToRosterSlot(m: SquadMember): RosterSlotConfig {
     characterId: m.characterId,
     name,
     roleTitle: m.roleTitle.trim() || '孤岛漂流者',
+    gender: m.gender,
+    faction: m.faction?.trim() || undefined,
+    backstory: m.backstory?.trim() || undefined,
     avatarColor: m.avatarColor || '#d9622b',
     glyph: deriveGlyph(name, m.glyph),
     personality: m.personality.trim() || '沉默谨慎，在废土边缘艰难求生。',
@@ -171,6 +194,9 @@ function emptyCharacterDraft(colorIndex = 0): CharacterFormDraft {
     editingId: null,
     name: '',
     roleTitle: '',
+    gender: colorIndex % 2 === 0 ? '女' : '男',
+    faction: WORLD_LORE.factions[colorIndex % WORLD_LORE.factions.length]?.name ?? '',
+    backstory: '',
     startZone: 'campfire',
     personality: '',
     secretGoal: '',
@@ -423,6 +449,9 @@ export function SquadBuilder({
             ...m,
             name: orig.name,
             roleTitle: orig.roleTitle,
+            gender: orig.gender,
+            faction: orig.faction,
+            backstory: orig.backstory,
             avatarColor: orig.avatarColor,
             glyph: orig.glyph || deriveGlyph(orig.name),
             personality: orig.personality,
@@ -697,6 +726,9 @@ export function SquadBuilder({
       editingId: profile.id,
       name: profile.name,
       roleTitle: profile.roleTitle,
+      gender: profile.gender ?? '女',
+      faction: profile.faction ?? '',
+      backstory: profile.backstory ?? '',
       startZone: profile.startZone,
       personality: profile.personality,
       secretGoal: profile.secretGoal,
@@ -734,6 +766,9 @@ export function SquadBuilder({
       const payload = {
         name,
         roleTitle,
+        gender: formDraft.gender,
+        faction: formDraft.faction.trim() || undefined,
+        backstory: formDraft.backstory.trim() || undefined,
         startZone: formDraft.startZone,
         personality,
         secretGoal,
@@ -752,6 +787,9 @@ export function SquadBuilder({
                   ...m,
                   name: resp.character.name,
                   roleTitle: resp.character.roleTitle,
+                  gender: resp.character.gender,
+                  faction: resp.character.faction,
+                  backstory: resp.character.backstory,
                   startZone: resp.character.startZone,
                   personality: resp.character.personality,
                   secretGoal: resp.character.secretGoal,
@@ -810,6 +848,9 @@ export function SquadBuilder({
     return (
       m.name !== orig.name ||
       m.roleTitle !== orig.roleTitle ||
+      m.gender !== orig.gender ||
+      (m.faction ?? '') !== (orig.faction ?? '') ||
+      (m.backstory ?? '') !== (orig.backstory ?? '') ||
       m.startZone !== orig.startZone ||
       m.personality !== orig.personality ||
       m.secretGoal !== orig.secretGoal ||
@@ -980,6 +1021,10 @@ export function SquadBuilder({
               </label>
             </div>
 
+            <p className="ai-forge-lore-note">
+              世界观约束：AI 将严格依据《{WORLD_LORE.title}》自动生成带多元性别、出身阵营与登船前史的立体人物。
+            </p>
+
             {aiGenerating && (
               <p className="ai-forge-status">
                 正在通过 {shortModelLabel(defaultModelId)}（
@@ -1015,6 +1060,7 @@ export function SquadBuilder({
             const activeFamKey = member.modelFamily ?? '';
             const activeFamObj = families.find((f) => f.family === activeFamKey);
             const slotEffort = member.effort ?? defaultEffort;
+            const gBadge = genderBadge(member.gender);
 
             return (
               <div
@@ -1064,9 +1110,20 @@ export function SquadBuilder({
                   <div className="squad-identity">
                     <div className="squad-name-row">
                       <strong className="squad-name">{member.name}</strong>
+                      {gBadge && (
+                        <span
+                          className={`gender-pip ${gBadge.cls}`}
+                          title={`性别：${member.gender}`}
+                        >
+                          {gBadge.symbol}
+                        </span>
+                      )}
                       <span className="squad-role">{member.roleTitle}</span>
                     </div>
                     <div className="squad-meta-row">
+                      {member.faction && (
+                        <span className="squad-faction-tag">{member.faction}</span>
+                      )}
                       <span className="squad-zone-tag">
                         {zoneMeta?.symbol ?? '岛'} {zoneMeta?.name ?? member.startZone}
                       </span>
@@ -1149,10 +1206,18 @@ export function SquadBuilder({
                 </div>
 
                 {!isExpanded && (
-                  <p className="squad-card-blurb" title={member.secretGoal}>
-                    <span className="blurb-key">执念</span>
-                    {member.secretGoal}
-                  </p>
+                  <div className="squad-blurb-stack">
+                    {member.backstory && (
+                      <p className="squad-card-blurb" title={member.backstory}>
+                        <span className="blurb-key lore">前史</span>
+                        {member.backstory}
+                      </p>
+                    )}
+                    <p className="squad-card-blurb" title={member.secretGoal}>
+                      <span className="blurb-key">执念</span>
+                      {member.secretGoal}
+                    </p>
+                  </div>
                 )}
 
                 {isExpanded && (
@@ -1164,7 +1229,7 @@ export function SquadBuilder({
                       }
                     }}
                   >
-                    <div className="squad-editor-grid">
+                    <div className="squad-editor-grid-4">
                       <label className="mini-field">
                         <span>姓名</span>
                         <input
@@ -1196,6 +1261,28 @@ export function SquadBuilder({
                       </label>
 
                       <label className="mini-field">
+                        <span>性别</span>
+                        <select
+                          className="input-select compact"
+                          value={member.gender ?? ''}
+                          onChange={(e) =>
+                            handleUpdateSlot(member.uid, {
+                              gender: (e.target.value || undefined) as
+                                | GenderType
+                                | undefined,
+                            })
+                          }
+                        >
+                          <option value="">未指定</option>
+                          {GENDER_OPTIONS.map((g) => (
+                            <option key={g} value={g}>
+                              {g}
+                            </option>
+                          ))}
+                        </select>
+                      </label>
+
+                      <label className="mini-field">
                         <span>出身区域</span>
                         <select
                           className="input-select compact"
@@ -1213,6 +1300,58 @@ export function SquadBuilder({
                           ))}
                         </select>
                       </label>
+                    </div>
+
+                    <div className="squad-editor-models">
+                      <label className="mini-field">
+                        <span>出身阵营</span>
+                        <input
+                          type="text"
+                          className="input-text compact"
+                          maxLength={24}
+                          placeholder="如：盐港船工 / 暗潮信徒"
+                          value={member.faction ?? ''}
+                          onChange={(e) =>
+                            handleUpdateSlot(member.uid, {
+                              faction: e.target.value,
+                            })
+                          }
+                        />
+                      </label>
+
+                      <label className="mini-field">
+                        <span>登船前史</span>
+                        <input
+                          type="text"
+                          className="input-text compact"
+                          maxLength={120}
+                          placeholder="为何登上第 40 号渡盐船…"
+                          value={member.backstory ?? ''}
+                          onChange={(e) =>
+                            handleUpdateSlot(member.uid, {
+                              backstory: e.target.value,
+                            })
+                          }
+                        />
+                      </label>
+                    </div>
+
+                    <div className="faction-chips-bar" aria-label="快捷阵营选择">
+                      {WORLD_LORE.factions.map((fac) => (
+                        <button
+                          key={fac.id}
+                          type="button"
+                          className={`quick-text-chip${
+                            member.faction === fac.name ? ' active' : ''
+                          }`}
+                          title={fac.summary}
+                          onClick={() =>
+                            handleUpdateSlot(member.uid, { faction: fac.name })
+                          }
+                        >
+                          {fac.name}
+                        </button>
+                      ))}
                     </div>
 
                     <div className="squad-editor-models">
@@ -1446,7 +1585,7 @@ export function SquadBuilder({
               <span className="field-hint">将持久化保存至人物仓库，随时拖拽编队</span>
             </div>
 
-            <div className="vault-form-row-3">
+            <div className="vault-form-row-4">
               <label className="mini-field">
                 <span>姓名 *</span>
                 <input
@@ -1476,6 +1615,26 @@ export function SquadBuilder({
               </label>
 
               <label className="mini-field">
+                <span>性别</span>
+                <select
+                  className="input-select compact"
+                  value={formDraft.gender}
+                  onChange={(e) =>
+                    setFormDraft((d) => ({
+                      ...d,
+                      gender: e.target.value as GenderType,
+                    }))
+                  }
+                >
+                  {GENDER_OPTIONS.map((g) => (
+                    <option key={g} value={g}>
+                      {g}
+                    </option>
+                  ))}
+                </select>
+              </label>
+
+              <label className="mini-field">
                 <span>出身区域</span>
                 <select
                   className="input-select compact"
@@ -1494,6 +1653,54 @@ export function SquadBuilder({
                   ))}
                 </select>
               </label>
+            </div>
+
+            <div className="vault-form-row-2">
+              <label className="mini-field">
+                <span>出身阵营</span>
+                <input
+                  type="text"
+                  className="input-text compact"
+                  placeholder="如：盐港船工 / 旧世账房与商帮"
+                  maxLength={24}
+                  value={formDraft.faction}
+                  onChange={(e) =>
+                    setFormDraft((d) => ({ ...d, faction: e.target.value }))
+                  }
+                />
+              </label>
+
+              <label className="mini-field">
+                <span>登船前史</span>
+                <input
+                  type="text"
+                  className="input-text compact"
+                  placeholder="为何冒死登上第 40 号渡盐船…"
+                  maxLength={120}
+                  value={formDraft.backstory}
+                  onChange={(e) =>
+                    setFormDraft((d) => ({ ...d, backstory: e.target.value }))
+                  }
+                />
+              </label>
+            </div>
+
+            <div className="faction-chips-bar" aria-label="快捷阵营选择">
+              {WORLD_LORE.factions.map((fac) => (
+                <button
+                  key={fac.id}
+                  type="button"
+                  className={`quick-text-chip${
+                    formDraft.faction === fac.name ? ' active' : ''
+                  }`}
+                  title={fac.summary}
+                  onClick={() =>
+                    setFormDraft((d) => ({ ...d, faction: fac.name }))
+                  }
+                >
+                  {fac.name}
+                </button>
+              ))}
             </div>
 
             <div className="vault-form-row-2">
@@ -1632,6 +1839,7 @@ export function SquadBuilder({
               const badge = originMeta(char.origin);
               const zoneMeta = ZONE_MAP[char.startZone];
               const isConfirming = confirmDeleteId === char.id;
+              const gBadge = genderBadge(char.gender);
 
               return (
                 <div
@@ -1657,17 +1865,35 @@ export function SquadBuilder({
 
                     <div className="vault-card-title">
                       <div className="vault-name-line">
-                        <strong>{char.name}</strong>
+                        <span className="vault-name-pair">
+                          <strong>{char.name}</strong>
+                          {gBadge && (
+                            <span
+                              className={`gender-pip ${gBadge.cls}`}
+                              title={`性别：${char.gender}`}
+                            >
+                              {gBadge.symbol}
+                            </span>
+                          )}
+                        </span>
                         <span className={`origin-stamp ${badge.className}`}>
                           {badge.label}
                         </span>
                       </div>
                       <span className="vault-role-line">
-                        {char.roleTitle} · {zoneMeta?.name ?? char.startZone}
+                        {char.roleTitle}
+                        {char.faction ? ` · ${char.faction}` : ''} ·{' '}
+                        {zoneMeta?.name ?? char.startZone}
                       </span>
                     </div>
                   </div>
 
+                  {char.backstory && (
+                    <p className="vault-card-lore" title={char.backstory}>
+                      <span className="blurb-key lore">前史</span>
+                      {char.backstory}
+                    </p>
+                  )}
                   <p className="vault-card-desc" title={char.personality}>
                     {char.personality}
                   </p>

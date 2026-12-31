@@ -7,6 +7,7 @@ import type {
   FateDilemma,
   GameConfig,
   GameRun,
+  GenderType,
   GodIntervention,
   GodInterventionType,
   LegendEntry,
@@ -75,6 +76,9 @@ export function fetchPresets(): Promise<PresetsResponse> {
 export interface CharacterCreateInput {
   name: string;
   roleTitle: string;
+  gender?: GenderType;
+  faction?: string;
+  backstory?: string;
   personality: string;
   secretGoal: string;
   flaw: string;

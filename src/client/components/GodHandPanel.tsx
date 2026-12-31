@@ -45,21 +45,27 @@ const CATEGORIES: Array<{
 }> = [
   {
     id: 'cataclysm',
-    title: '天灾异象',
+    title: '天灾瘟疫',
     accent: '#cf3a2c',
-    desc: '降下暴风、血月或熄灭圣火，逼迫秩序在绝境中撕裂。',
+    desc: '降下暴风、血月、熄灭圣火或黑盐瘟潮，逼迫秩序在绝境中撕裂。',
+  },
+  {
+    id: 'desire',
+    title: '情欲暗潮',
+    accent: '#fb7185',
+    desc: '释放暗夜春药雾或引爆抓奸风声，让压抑的爱欲、偷情与修罗场席卷全岛。',
   },
   {
     id: 'intrigue',
-    title: '人心挑唆',
+    title: '权谋暗算',
     accent: '#d9622b',
-    desc: '嫁祸脏鱼、散播密信或托梦栽赃，让猜忌自行发酵。',
+    desc: '嫁祸脏鱼、散播密信或托梦栽赃，让猜忌与背叛自行发酵。',
   },
   {
     id: 'miracle',
-    title: '神谕赐福',
+    title: '神迹遗物',
     accent: '#a76bf7',
-    desc: '降下碑文天启、神选烙印、苍穹低语或海神漂箱。',
+    desc: '降下碑文天启、神选烙印、苍穹低语、海神漂箱或天降古遗物。',
   },
 ];
 
@@ -152,11 +158,11 @@ export function GodHandPanel({
     <div className="panel-body god-panel">
       <div className="god-hazard-header hazard-trim-top">
         <div className="god-hazard-row">
-          <strong className="god-hazard-title">暗箱操盘终端 · 十大神明权柄</strong>
+          <strong className="god-hazard-title">暗箱操盘终端 · 十四神明权柄</strong>
           <span className="ink-stamp stamp-crimson">禁止向样本泄露</span>
         </div>
         <p className="god-hazard-sub">
-          投放天灾、神谕、烙印、脏鱼嫁祸或苍穹低语；所有指令在下一天黎明前无声落岛。
+          投放天灾瘟疫、情欲暗潮、权谋暗算或神迹古遗物；所有指令在下一天黎明前无声落岛。
         </p>
         <div className="meddling-readout num">
           <span className="meddling-label">暗箱扰动度</span>

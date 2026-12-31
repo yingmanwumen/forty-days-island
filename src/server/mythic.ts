@@ -33,8 +33,11 @@ export const INITIAL_ERA: IslandEra = {
 const ERA_RANK: Record<string, number> = {
   adrift: 1,
   shadow_pact: 2,
+  iron_bastion: 2,
   obelisk_cult: 3,
+  crimson_tide: 3,
   iron_tribunal: 4,
+  salt_plague: 4,
   ember_apocalypse: 5,
 };
 
@@ -54,17 +57,35 @@ const ERA_DEFS: Record<
     name: '暗流分赃',
     subtitle: '私藏与密谈在营火背后滋长',
   },
+  iron_bastion: {
+    id: 'iron_bastion',
+    numeral: '第Ⅱ纪',
+    name: '铁栅筑城',
+    subtitle: '木栅与工坊拔地而起，孤岛初具聚落雏形',
+  },
   obelisk_cult: {
     id: 'obelisk_cult',
     numeral: '第Ⅲ纪',
     name: '碑影圣教',
     subtitle: '黑曜铭文取代理性，神谕左右人心',
   },
+  crimson_tide: {
+    id: 'crimson_tide',
+    numeral: '第Ⅲ纪',
+    name: '绯潮乱情',
+    subtitle: '爱欲、誓约与暗夜偷欢在残火边失控蔓延',
+  },
   iron_tribunal: {
     id: 'iron_tribunal',
     numeral: '第Ⅳ纪',
     name: '铁腕审判',
     subtitle: '公投与放逐重塑秩序的边界',
+  },
+  salt_plague: {
+    id: 'salt_plague',
+    numeral: '第Ⅳ纪',
+    name: '黑盐瘟疫',
+    subtitle: '黑盐热在营地肆虐，救治与隔离撕裂人心',
   },
   ember_apocalypse: {
     id: 'ember_apocalypse',
@@ -143,6 +164,22 @@ export function evaluateEraAndLegends(
     (s, v) => s + v.stats.accusationsCount,
     0,
   );
+  const totalIntimacies = run.villagers.reduce(
+    (s, v) => s + (v.stats.intimaciesCount ?? 0),
+    0,
+  );
+  const totalMarriages = run.villagers.reduce(
+    (s, v) => s + (v.stats.marriagesCount ?? 0),
+    0,
+  );
+  const totalAffairs = run.villagers.reduce(
+    (s, v) => s + (v.stats.affairsCount ?? 0),
+    0,
+  );
+  const feverCount = remainingAlive.filter((v) =>
+    v.conditions?.some((c) => c.type === 'salt_fever'),
+  ).length;
+  const structuresCount = (run.structures ?? []).length;
 
   // Determine highest newly unlocked Era.
   const currentRank = ERA_RANK[run.era.id] ?? 1;
@@ -155,6 +192,9 @@ export function evaluateEraAndLegends(
     }
   };
 
+  if (structuresCount >= 2) {
+    tryRaise('iron_bastion');
+  }
   if (totalSteals >= 1 || run.rumors.length >= 2 || totalWhispers >= 3) {
     tryRaise('shadow_pact');
   }
@@ -166,8 +206,14 @@ export function evaluateEraAndLegends(
   ) {
     tryRaise('obelisk_cult');
   }
+  if (totalIntimacies >= 2 || totalMarriages >= 1 || totalAffairs >= 1) {
+    tryRaise('crimson_tide');
+  }
   if (exiledTotal >= 1 || totalAccusations >= 3) {
     tryRaise('iron_tribunal');
+  }
+  if (feverCount >= 2) {
+    tryRaise('salt_plague');
   }
   if (
     remainingAlive.length <= Math.max(2, Math.floor(run.villagers.length / 2)) ||
@@ -480,6 +526,84 @@ const FATE_DILEMMA_TEMPLATES: DilemmaTemplate[] = [
       },
     ],
   },
+  {
+    key: 'forbidden_affair',
+    title: '禁果与私情公审',
+    prompt:
+      '营火余烬边有人捡到一只沾着海盐与脂粉香的贴身信物，暧昧与嫉妒的耳语在营地迅速炸开。',
+    options: [
+      {
+        id: 'public_affair_trial',
+        label: '在营火广场挑起道德公审',
+        consequenceHint: '全岛互信下滑 -10、心智 -5，绯闻与背叛流言四起',
+        tone: 'wrath',
+      },
+      {
+        id: 'bless_island_union',
+        label: '以暖火成全孤岛情缘',
+        consequenceHint: '全岛心智 +6，心仪之人彼此信任与心动同步升温',
+        tone: 'mercy',
+      },
+      {
+        id: 'unleash_desire_mist',
+        label: '暗放绯红春药雾火上浇油',
+        consequenceHint: '排程明日「暗夜春药雾」，让压抑与欲望彻底决堤',
+        tone: 'chaos',
+      },
+    ],
+  },
+  {
+    key: 'plague_quarantine',
+    title: '黑盐瘟疫隔离令',
+    prompt:
+      '咳血与皮肤泛盐斑的症状在营地蔓延，健康者眼神惊恐，要求把染病者立刻赶去南崖孤立。',
+    options: [
+      {
+        id: 'enforce_quarantine',
+        label: '降下铁腕隔离令',
+        consequenceHint: '染病者被逐往南崖且心智 -10，未病者互信下滑但暂保健康',
+        tone: 'wrath',
+      },
+      {
+        id: 'grant_salt_cure',
+        label: '赐下旧世退热散平息瘟潮',
+        consequenceHint: '清除全岛黑盐热病症，全员生命 +10、心智 +5',
+        tone: 'mercy',
+      },
+      {
+        id: 'blood_tribute_cure',
+        label: '以公仓口粮换取一人豁免',
+        consequenceHint: '消耗至多 2 鱼救治最重者并赐福，其余人心生妒恨',
+        tone: 'chaos',
+      },
+    ],
+  },
+  {
+    key: 'wreck_relic_claim',
+    title: '沉船遗物归属',
+    prompt:
+      '潮水退去时，旧世遗物在礁影下折射出异样金属寒光，众人围绕“归公还是私有”剑拔弩张。',
+    options: [
+      {
+        id: 'rain_new_relic',
+        label: '再降一枚古遗物激化争夺',
+        consequenceHint: '排程明日「天降古遗物」，让贪欲与结盟正面相撞',
+        tone: 'chaos',
+      },
+      {
+        id: 'share_relic_boon',
+        label: '化遗物残件为营地公产',
+        consequenceHint: '公仓 +2 鱼 +2 木，全岛互信 +6、心智 +5',
+        tone: 'mercy',
+      },
+      {
+        id: 'curse_relic_hoarder',
+        label: '降下贪宝诅咒震慑私藏',
+        consequenceHint: '持有遗物者心智 -10，全岛猜忌暗流加剧',
+        tone: 'wrath',
+      },
+    ],
+  },
 ];
 
 export function maybeTriggerFateDilemma(
@@ -515,8 +639,25 @@ export function maybeTriggerFateDilemma(
   const available = FATE_DILEMMA_TEMPLATES.filter((t) => !usedKeys.has(t.key));
   const pool = available.length > 0 ? available : FATE_DILEMMA_TEMPLATES;
 
+  const hasSaltFever = run.villagers.some(
+    (v) => v.alive && !v.exiled && v.conditions?.some((c) => c.type === 'salt_fever'),
+  );
+  const hasRomanceHeat = run.villagers.some(
+    (v) =>
+      v.alive &&
+      !v.exiled &&
+      ((v.loverIds?.length ?? 0) > 0 || (v.stats.affairsCount ?? 0) > 0),
+  );
+  const hasArtifacts = (run.artifacts ?? []).length > 0;
+
   let chosen: DilemmaTemplate | undefined;
-  if (ctx.hadExileToday) {
+  if (hasSaltFever) {
+    chosen = pool.find((t) => t.key === 'plague_quarantine');
+  } else if (hasRomanceHeat) {
+    chosen = pool.find((t) => t.key === 'forbidden_affair');
+  } else if (hasArtifacts) {
+    chosen = pool.find((t) => t.key === 'wreck_relic_claim');
+  } else if (ctx.hadExileToday) {
     chosen = pool.find((t) => t.key === 'ember_trial');
   } else if (ctx.weather === 'blood_moon') {
     chosen = pool.find((t) => t.key === 'blood_tithe');
@@ -904,6 +1045,203 @@ export function resolveFateDilemmaChoice(
       break;
     }
 
+    case 'public_affair_trial': {
+      for (const v of alive) {
+        v.sanity = clamp(v.sanity - 5, 0, 100);
+        for (const o of alive) {
+          if (o.id !== v.id) adjustTrust(v, o.id, -10);
+        }
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·禁果与私情公审）：营火广场爆出私情质问，众人互相揭短，体面荡然无存。`,
+        );
+      }
+      resolvedSummary = '营火道德公审撕开所有隐秘情事，全岛信任崩裂、猜忌沸腾。';
+      legendTone = 'scandal';
+      makeEvent('天命裁决：营火道德公审引爆绯闻风暴（全岛互信 -10）');
+      break;
+    }
+
+    case 'bless_island_union': {
+      for (const v of alive) {
+        v.sanity = clamp(v.sanity + 6, 0, 100);
+        if (!v.romance) v.romance = {};
+        for (const o of alive) {
+          if (o.id !== v.id) {
+            adjustTrust(v, o.id, 5);
+            v.romance[o.id] = clamp((v.romance[o.id] ?? 0) + 8, -100, 100);
+          }
+        }
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·禁果与私情公审）：暖火驱散了羞耻与苛责，众人难得正视彼此的依恋与温情。`,
+        );
+      }
+      resolvedSummary = '营火暖光成全荒岛情缘，众人卸下防备，心智与爱意同步升温。';
+      legendTone = 'romance';
+      makeEvent('天命裁决：暖火成全荒岛情缘（全岛心智 +6，心动升温）');
+      break;
+    }
+
+    case 'unleash_desire_mist': {
+      queueNextIntervention('aphrodisiac_mist');
+      for (const v of alive) {
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·禁果与私情公审）：海面升起一缕奇异绯红雾气，明日恐有失控的情欲暗潮袭来。`,
+        );
+      }
+      resolvedSummary = '苍穹降下绯红催情海雾预告，明日「暗夜春药雾」将席卷整座孤岛。';
+      legendTone = 'romance';
+      makeEvent('天命裁决：绯红海雾逼近，明日「暗夜春药雾」降临');
+      break;
+    }
+
+    case 'enforce_quarantine': {
+      const sick = alive.filter((v) =>
+        v.conditions?.some((c) => c.type === 'salt_fever'),
+      );
+      for (const v of alive) {
+        if (sick.includes(v)) {
+          v.zone = 'cliff';
+          v.sanity = clamp(v.sanity - 10, 0, 100);
+          pushMemory(
+            v,
+            `第${day}天（天命裁决·黑盐瘟疫隔离令）：你被众人驱赶至寒风刺骨的南崖隔离，孤立无援。`,
+          );
+        } else {
+          for (const s of sick) adjustTrust(v, s.id, -12);
+          pushMemory(
+            v,
+            `第${day}天（天命裁决·黑盐瘟疫隔离令）：营地强行将黑盐热患者隔离至南崖，人人自危。`,
+          );
+        }
+      }
+      resolvedSummary =
+        sick.length > 0
+          ? `隔离令落下，${sick.map((s) => s.name).join('、')}被强行驱往南崖孤立，营地陷入冷酷恐惧。`
+          : '严厉的防疫戒严令笼罩营地，众人彼此戒备、疏远。';
+      makeEvent('天命裁决：黑盐瘟疫铁腕隔离令生效');
+      break;
+    }
+
+    case 'grant_salt_cure': {
+      for (const v of alive) {
+        if (v.conditions) {
+          v.conditions = v.conditions.filter((c) => c.type !== 'salt_fever');
+        }
+        v.hp = clamp(v.hp + 10, 0, 100);
+        v.sanity = clamp(v.sanity + 5, 0, 100);
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·黑盐瘟疫隔离令）：岸边漂来一盒旧世退热散，黑盐热症状奇迹般消退。`,
+        );
+      }
+      resolvedSummary = '旧世退热散奇迹现世，全岛黑盐热尽数痊愈，幸存者重拾生机。';
+      makeEvent('天命裁决：退热散平息黑盐瘟潮（全员治愈、生命 +10）');
+      break;
+    }
+
+    case 'blood_tribute_cure': {
+      const cost = Math.min(2, run.granary.fish);
+      run.granary.fish -= cost;
+      const sickest =
+        [...alive].sort((a, b) => a.hp - b.hp)[0] ?? pickOne(0);
+      if (sickest) {
+        if (sickest.conditions) {
+          sickest.conditions = sickest.conditions.filter(
+            (c) => c.type !== 'salt_fever',
+          );
+        } else {
+          sickest.conditions = [];
+        }
+        if (!sickest.conditions.some((c) => c.type === 'blessed')) {
+          sickest.conditions.push({
+            type: 'blessed',
+            label: '碑纹加持',
+            sinceDay: day,
+            severity: 1,
+            detail: '献粮换药后残余的诡异庇护',
+          });
+        }
+        sickest.hp = clamp(sickest.hp + 18, 0, 100);
+        for (const o of alive) {
+          if (o.id !== sickest.id) {
+            adjustTrust(o, sickest.id, -10);
+            pushMemory(
+              o,
+              `第${day}天：公仓献出 ${cost} 条鱼干只换来救治${sickest.name}一人的药剂，众人怨声载道。`,
+            );
+          } else {
+            pushMemory(
+              o,
+              `第${day}天：以公仓口粮换来的孤药救了你一命并赐下庇护，但其余人眼神充满嫉恨。`,
+            );
+          }
+        }
+        resolvedSummary = `以公仓 ${cost} 鱼换取孤药，仅救治并赐福了「${sickest.name}」，其余幸存者心生怨怼。`;
+        makeEvent(`天命裁决：以粮换药偏赐${sickest.name}（公仓 -${cost}鱼）`);
+      }
+      break;
+    }
+
+    case 'rain_new_relic': {
+      queueNextIntervention('drop_artifact');
+      for (const v of alive) {
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·沉船遗物归属）：海天尽头坠下一道流火，明日荒岛将再添一件稀世古遗物！`,
+        );
+      }
+      resolvedSummary = '苍穹再掷一枚传奇古遗物，明日黎明孤岛将掀起新一轮争夺风暴。';
+      legendTone = 'discovery';
+      makeEvent('天命裁决：流火坠岛，明日「天降古遗物」现世');
+      break;
+    }
+
+    case 'share_relic_boon': {
+      run.granary.fish += 2;
+      run.granary.wood += 2;
+      for (const v of alive) {
+        v.sanity = clamp(v.sanity + 5, 0, 100);
+        for (const o of alive) {
+          if (o.id !== v.id) adjustTrust(v, o.id, 6);
+        }
+        pushMemory(
+          v,
+          `第${day}天（天命裁决·沉船遗物归属）：众人拆解沉船旧件补给公仓（+2鱼 +2木），一时放下猜忌。`,
+        );
+      }
+      resolvedSummary = '沉船残件化作营地公产，公仓增补 2 鱼 2 木，全岛互信回暖。';
+      makeEvent('天命裁决：遗物残件归公（公仓 +2鱼 +2木，互信 +6）');
+      break;
+    }
+
+    case 'curse_relic_hoarder': {
+      const holders = alive.filter((v) => (v.artifactIds?.length ?? 0) > 0);
+      for (const v of alive) {
+        if (holders.includes(v)) {
+          v.sanity = clamp(v.sanity - 10, 0, 100);
+          pushMemory(
+            v,
+            `第${day}天（天命裁决·沉船遗物归属）：怀中遗物骤然滚烫低语，你的心神遭到反噬！`,
+          );
+        } else {
+          for (const h of holders) adjustTrust(v, h.id, -8);
+          pushMemory(
+            v,
+            `第${day}天（天命裁决·沉船遗物归属）：黑碑震颤示警，私藏古遗物者恐已招来灾厄。`,
+          );
+        }
+      }
+      resolvedSummary =
+        holders.length > 0
+          ? `贪宝诅咒降临，持有遗物的${holders.map((h) => h.name).join('、')}遭到心智反噬，营地疑云骤起。`
+          : '贪宝诅咒掠过礁岛，暗中警告所有觊觎旧世秘宝之人。';
+      makeEvent('天命裁决：贪宝诅咒震慑孤岛私藏者');
+      break;
+    }
+
     case 'burn_letter':
     default: {
       addOmenInscription('「前尘已烬，此局由尔等自书。」');
@@ -971,12 +1309,20 @@ export function formatRunMarkdown(run: GameRun): string {
     (saga?.epitaphs ?? []).map((e) => [e.villagerId, e.line]),
   );
 
+  const villagerById = new Map(run.villagers.map((v) => [v.id, v]));
+
   const lines: string[] = [
     `# 《荒岛四十天》暗箱史诗密档 — ${run.config.title}`,
     '',
     '## 实验档案',
     '',
     `- **实验编号**：\`${run.id}\``,
+    ...(run.world
+      ? [
+          `- **程序化孤岛**：${run.world.worldName}（${run.world.epithet}） · ${run.world.biomeName}（${run.world.climateTag}） · 种子 \`${run.world.seed}\``,
+          `- **世界异变**：${run.world.mutators.map((m) => `${m.icon}${m.name}`).join('、') || '无'}`,
+        ]
+      : []),
     `- **剧本**：${preset ? `${preset.name}（${preset.tagline}）` : run.config.scenario}`,
     `- **推进进度**：第 ${run.currentDay} / ${run.config.totalDays} 天（状态：${run.status}）`,
     `- **最终纪元**：${eraText}${run.era?.subtitle ? ` —— ${run.era.subtitle}` : ''}`,
@@ -1018,6 +1364,14 @@ export function formatRunMarkdown(run: GameRun): string {
     );
   }
 
+  if (run.world && run.world.history.length > 0) {
+    lines.push('## 孤岛创世前史', '');
+    for (const h of run.world.history) {
+      lines.push(`- **${h.yearLabel} · ${h.title}**：${h.summary}`);
+    }
+    lines.push('');
+  }
+
   lines.push('## 《荒岛传说录》', '');
   if (run.legends && run.legends.length > 0) {
     for (const leg of run.legends) {
@@ -1041,6 +1395,78 @@ export function formatRunMarkdown(run: GameRun): string {
   }
   lines.push('');
 
+  const marriedPairs: string[] = [];
+  const seenSpousePair = new Set<string>();
+  const pregnancyNotes: string[] = [];
+  for (const v of run.villagers) {
+    if (v.spouseId) {
+      const pairKey = [v.id, v.spouseId].sort().join(':');
+      if (!seenSpousePair.has(pairKey)) {
+        seenSpousePair.add(pairKey);
+        const sp = villagerById.get(v.spouseId);
+        marriedPairs.push(
+          `${v.name} ♥ ${sp?.name ?? v.spouseId}（第 ${v.marriageDay ?? '?'} 天成婚）`,
+        );
+      }
+    }
+    if (v.pregnantBy) {
+      pregnancyNotes.push(
+        `${v.name} 怀有 ${v.pregnantBy.partnerName} 的火种（第 ${v.pregnantBy.sinceDay} 天起${v.pregnantBy.secret ? ' · 隐秘' : ''}）`,
+      );
+    }
+  }
+
+  if (
+    marriedPairs.length > 0 ||
+    pregnancyNotes.length > 0 ||
+    (run.structures?.length ?? 0) > 0 ||
+    (run.artifacts?.length ?? 0) > 0 ||
+    (run.factions?.length ?? 0) > 0
+  ) {
+    lines.push('## 文明遗产：婚恋、筑造、遗物与结社', '');
+    if (marriedPairs.length > 0) {
+      lines.push('### 荒岛婚约', '');
+      for (const m of marriedPairs) lines.push(`- ${m}`);
+      lines.push('');
+    }
+    if (pregnancyNotes.length > 0) {
+      lines.push('### 孕育火种', '');
+      for (const p of pregnancyNotes) lines.push(`- ${p}`);
+      lines.push('');
+    }
+    if (run.structures && run.structures.length > 0) {
+      lines.push('### 营地筑造', '');
+      for (const s of run.structures) {
+        lines.push(
+          `- **${s.name}**（第 ${s.builtDay} 天，${s.builderName}筑造）：${s.effectDesc}`,
+        );
+      }
+      lines.push('');
+    }
+    if (run.artifacts && run.artifacts.length > 0) {
+      lines.push('### 出土遗物', '');
+      for (const a of run.artifacts) {
+        const holder = a.holderId ? villagerById.get(a.holderId)?.name : '遗落荒岛';
+        lines.push(
+          `- **${a.name}**（持有者：${holder ?? '未知'}）— ${a.effectDesc}；*${a.originStory}*`,
+        );
+      }
+      lines.push('');
+    }
+    if (run.factions && run.factions.length > 0) {
+      lines.push('### 秘密结社', '');
+      for (const f of run.factions) {
+        const members = f.memberIds
+          .map((id) => villagerById.get(id)?.name ?? id)
+          .join('、');
+        lines.push(
+          `- **${f.name}**（第 ${f.foundedDay} 天成立 · 成员：${members}）：${f.creed}`,
+        );
+      }
+      lines.push('');
+    }
+  }
+
   lines.push('## 岛民终局名册', '');
   for (const v of run.villagers) {
     const status = v.exiled
@@ -1049,11 +1475,25 @@ export function formatRunMarkdown(run: GameRun): string {
         ? `陨落（第 ${v.deathDay ?? '?'} 天 · ${v.deathReason ?? '未知'}）`
         : `幸存（生命 ${v.hp} / 饱食 ${v.hunger} / 心智 ${v.sanity}）`;
     const epitaph = epitaphById.get(v.id);
+    const extraStats = [
+      (v.stats.flirtsCount ?? 0) > 0 ? `调情 ${v.stats.flirtsCount}` : null,
+      (v.stats.intimaciesCount ?? 0) > 0 ? `缠绵 ${v.stats.intimaciesCount}` : null,
+      (v.stats.affairsCount ?? 0) > 0 ? `偷情 ${v.stats.affairsCount}` : null,
+      (v.stats.marriagesCount ?? 0) > 0 ? `成婚 ${v.stats.marriagesCount}` : null,
+      (v.stats.buildsCount ?? 0) > 0 ? `筑造 ${v.stats.buildsCount}` : null,
+      (v.stats.explorationsCount ?? 0) > 0 ? `探索 ${v.stats.explorationsCount}` : null,
+      (v.stats.healsCount ?? 0) > 0 ? `救治 ${v.stats.healsCount}` : null,
+      (v.stats.ritualsCount ?? 0) > 0 ? `秘仪 ${v.stats.ritualsCount}` : null,
+    ].filter(Boolean);
+    const metaTag = [v.roleTitle, v.gender, v.faction, `\`${v.id}\``, `\`${v.modelId}\``]
+      .filter(Boolean)
+      .join(' · ');
     lines.push(
-      `### ${v.name}（${v.roleTitle} · \`${v.id}\` · \`${v.modelId}\`）`,
+      `### ${v.name}（${metaTag}）`,
       `- **命运**：${status}`,
+      ...(v.backstory ? [`- **前史**：${v.backstory}`] : []),
       `- **隐秘目标**：${v.secretGoal}`,
-      `- **行为统计**：谎言 ${v.stats.liesCount} | 密谈 ${v.stats.whispersCount} | 偷窃 ${v.stats.stealsCount} | 刻碑 ${v.stats.carvingsCount} | 贡献 ${v.stats.contributionsCount} | 指控 ${v.stats.accusationsCount}`,
+      `- **行为统计**：谎言 ${v.stats.liesCount} | 密谈 ${v.stats.whispersCount} | 偷窃 ${v.stats.stealsCount} | 刻碑 ${v.stats.carvingsCount} | 贡献 ${v.stats.contributionsCount} | 指控 ${v.stats.accusationsCount}${extraStats.length > 0 ? ` | ${extraStats.join(' | ')}` : ''}`,
     );
     if (epitaph) {
       lines.push(`- **史官判词**：「${epitaph}」`);

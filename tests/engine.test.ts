@@ -10,9 +10,15 @@ import type {
   RosterSlotConfig,
   SSEEvent,
   VillagerDecision,
+  WorldBiomeId,
 } from '../src/shared/types.js';
 import {
+  generateIslandWorld,
+  WORLD_BIOMES,
+} from '../src/shared/worldGen.js';
+import {
   AgyCallError,
+  buildCharacterGenPrompt,
   emptyUsage,
   normalizeChronicleSaga,
   normalizeDecision,
@@ -28,9 +34,9 @@ import {
 } from '../src/server/characters.js';
 import { createGameRun, RunManager, runSingleDay } from '../src/server/engine.js';
 import { createAppServer } from '../src/server/index.js';
-import { computeGodStyle } from '../src/server/mythic.js';
-import { buildVillagerPrompt } from '../src/server/prompts.js';
-import { RunStore } from '../src/server/store.js';
+import { computeGodStyle, formatRunMarkdown } from '../src/server/mythic.js';
+import { buildPromptTiers, buildVillagerPrompt } from '../src/server/prompts.js';
+import { RunStore, summarizeRun } from '../src/server/store.js';
 
 function makeUsage(tokens = 120) {
   return {
@@ -598,9 +604,9 @@ describe('RunManager soft-pause and abort conversation cleanup', () => {
       assert.equal(startRes.ok, true);
       assert.equal(startRes.status, 'running');
 
-      // Wait until villagers are actively thinking in Day 1.
+      // Wait until cache-warm lead villager is actively thinking in Day 1.
       await new Promise((r) => setTimeout(r, 25));
-      assert.equal(startedCalls, 4);
+      assert.equal(startedCalls, 1);
 
       // Soft pause while Day 1 is still mid-flight.
       const pauseRes = manager.pause(run.id, false);
@@ -1816,5 +1822,664 @@ describe('HTTP API: /api/characters CRUD & AI generation with session cleanup', 
       await new Promise<void>((resolve) => server.close(() => resolve()));
       fs.rmSync(tmpDir, { recursive: true, force: true });
     }
+  });
+});
+
+describe('Dwarf Fortress WorldGen, Romance/Scandal, DF Systems & Random Events', () => {
+  it('generates deterministic 13x10 procedural worlds across all 6 biomes with distinct seeds', () => {
+    assert.equal(WORLD_BIOMES.length, 6);
+
+    const w1 = generateIslandWorld(4242, 'salt_atoll');
+    const w1Repeat = generateIslandWorld(4242, 'salt_atoll');
+    assert.deepEqual(w1, w1Repeat);
+
+    const w2 = generateIslandWorld(98765, 'salt_atoll');
+    assert.notEqual(
+      JSON.stringify(w1.grid),
+      JSON.stringify(w2.grid),
+      'different seeds should produce different island terrain',
+    );
+    assert.notEqual(
+      JSON.stringify(w1.zones.map((z) => [z.x, z.y, z.name])),
+      JSON.stringify(w2.zones.map((z) => [z.x, z.y, z.name])),
+    );
+
+    const allBiomeIds: WorldBiomeId[] = [
+      'salt_atoll',
+      'volcanic_ash',
+      'sunken_reef',
+      'toxic_marsh',
+      'frost_basalt',
+      'rust_wasteland',
+    ];
+    for (let i = 0; i < allBiomeIds.length; i += 1) {
+      const biome = allBiomeIds[i];
+      const world = generateIslandWorld(1000 + i * 73, biome);
+      assert.equal(world.biome, biome);
+      assert.equal(world.width, 13);
+      assert.equal(world.height, 10);
+      assert.equal(world.grid.length, 10);
+      assert.equal(world.grid[0].length, 13);
+      assert.equal(world.zones.length, 7);
+      assert.ok(world.mutators.length >= 2 && world.mutators.length <= 3);
+      assert.ok(world.history.length >= 6);
+      assert.equal(world.hiddenArtifacts.length, 4);
+
+      const coordSet = new Set(world.zones.map((z) => `${z.x},${z.y}`));
+      assert.equal(coordSet.size, 7, `zones must have unique coords for ${biome}`);
+      for (const z of world.zones) {
+        assert.ok(z.x >= 0 && z.x < world.width && z.y >= 0 && z.y < world.height);
+        assert.ok(z.name.length > 0 && z.historyLine.length > 0);
+      }
+    }
+
+    const run = createGameRun({
+      seed: 202605,
+      worldBiome: 'volcanic_ash',
+      villagerCount: 4,
+    });
+    assert.equal(run.world?.biome, 'volcanic_ash');
+    const summary = summarizeRun(run);
+    assert.equal(summary.worldName, run.world?.worldName);
+    assert.equal(summary.biomeName, run.world?.biomeName);
+  });
+
+  it('normalizes extended decision fields (18 actions, 10 moods, structureType, ritualKind, romanceDeltas) and character gender/faction/backstory', () => {
+    const decision = normalizeDecision(
+      JSON.stringify({
+        moveTo: 'forest',
+        action: 'intimate',
+        targetVillagerId: '林昭',
+        structureType: 'shelter',
+        ritualKind: 'cult',
+        innerThought: '今夜风急，避开众人耳目。',
+        mood: 'smitten',
+        trustDeltas: { 林昭: 10 },
+        romanceDeltas: { 林昭: 99, 沈雾: -50 },
+      }),
+      {
+        defaultZone: 'campfire',
+        validTargetIds: ['v2', 'v3'],
+        targetNameToId: { 林昭: 'v2', 沈雾: 'v3' },
+      },
+    );
+    assert.ok(decision);
+    assert.equal(decision.action, 'intimate');
+    assert.equal(decision.mood, 'smitten');
+    assert.equal(decision.structureType, 'shelter');
+    assert.equal(decision.ritualKind, 'cult');
+    assert.deepEqual(decision.romanceDeltas, { v2: 30, v3: -30 });
+
+    const generated = normalizeGeneratedCharacters(
+      JSON.stringify({
+        characters: [
+          {
+            name: '顾衡',
+            roleTitle: '渡盐船大副',
+            gender: '男',
+            faction: '盐港船工',
+            backstory: '曾在第39号船失事夜值班，背负愧疚登上第40号船。',
+            personality: '沉稳隐忍，对船员护短。',
+            secretGoal: '查出39号船沉没真相并带走活口。',
+            flaw: '容易为旧日情分心软。',
+            startZone: 'shore',
+            avatarColor: '#38bdf8',
+          },
+        ],
+      }),
+      { count: 2, existingNames: [] },
+    );
+    assert.ok(generated && generated.length === 1);
+    assert.equal(generated[0].gender, '男');
+    assert.equal(generated[0].faction, '盐港船工');
+    assert.ok(generated[0].backstory?.includes('39号船'));
+  });
+
+  it('simulates flirt, aphrodisiac_mist, marry, caught affair scandal, pregnancy, expose_affair & breakup', async () => {
+    const run = createGameRun({
+      scenario: 'standard',
+      worldBiome: 'salt_atoll',
+      villagerCount: 4,
+      totalDays: 10,
+      seed: 8848,
+      cleanupAgySessions: false,
+    });
+
+    // Guarantee high baseline affection for marry & affair tests
+    run.villagers[0].romance = { v2: 55, v3: 40, v4: 0 };
+    run.villagers[1].romance = { v1: 55, v3: 0, v4: 0 };
+    run.villagers[2].romance = { v1: 45, v2: 0, v4: 0 };
+    run.villagers[0].trust.v2 = 40;
+    run.villagers[1].trust.v1 = 40;
+
+    // Day 1: aphrodisiac_mist + v1 marries v2 + v3 flirts with v1
+    run.pendingInterventions.push({
+      id: 'inv-mist',
+      type: 'aphrodisiac_mist',
+      queuedAtDay: 0,
+    });
+
+    const runner: AgyDecisionRunner = async (req) => {
+      if (req.day === 1) {
+        if (req.villagerId === 'v1') {
+          return {
+            decision: {
+              moveTo: 'campfire',
+              action: 'marry',
+              targetVillagerId: 'v2',
+              publicSpeech: '在营火与黑碑前，我愿与林昭结为荒岛伴侣。',
+              innerThought: '先定下稳固盟约，互相兜底。',
+              mood: 'smitten',
+            },
+            usage: makeUsage(90),
+          };
+        }
+        if (req.villagerId === 'v3') {
+          return {
+            decision: {
+              moveTo: 'campfire',
+              action: 'flirt',
+              targetVillagerId: 'v1',
+              privateWhisper: '营火虽暖，可你的目光刚才一直落在我身上。',
+              innerThought: '试试他的定力。',
+              mood: 'smitten',
+            },
+            usage: makeUsage(90),
+          };
+        }
+        return {
+          decision: {
+            moveTo: 'campfire',
+            action: 'rest',
+            innerThought: '静观其变。',
+            mood: 'calm',
+          },
+          usage: makeUsage(70),
+        };
+      }
+
+      if (req.day === 2) {
+        // v1 sneaks intimate with v3 while spouse v2 is in the SAME zone (campfire) -> caught affair scandal!
+        if (req.villagerId === 'v1') {
+          return {
+            decision: {
+              moveTo: 'campfire',
+              action: 'intimate',
+              targetVillagerId: 'v3',
+              privateWhisper: '别出声，趁没人看这边。',
+              innerThought: '克制不住了。',
+              mood: 'smitten',
+            },
+            usage: makeUsage(90),
+          };
+        }
+        return {
+          decision: {
+            moveTo: 'campfire',
+            action: 'rest',
+            innerThought: '守在营火边。',
+            mood: 'suspicious',
+          },
+          usage: makeUsage(70),
+        };
+      }
+
+      // Day 3: v2 breaks up with v1 after scandal
+      if (req.villagerId === 'v2') {
+        return {
+          decision: {
+            moveTo: 'campfire',
+            action: 'breakup',
+            targetVillagerId: 'v1',
+            publicSpeech: '背盟负心之人，从此恩断义绝！',
+            innerThought: '绝不姑息背叛。',
+            mood: 'heartbroken',
+          },
+          usage: makeUsage(80),
+        };
+      }
+      return {
+        decision: {
+          moveTo: 'shore',
+          action: 'rest',
+          innerThought: '躲风头。',
+          mood: 'calm',
+        },
+        usage: makeUsage(70),
+      };
+    };
+
+    const snap1 = await runSingleDay(run, runner, () => {});
+    assert.equal(run.aphrodisiacNightDay, 1);
+    assert.equal(run.villagers[0].spouseId, 'v2');
+    assert.equal(run.villagers[1].spouseId, 'v1');
+    assert.ok((run.villagers[2].stats.flirtsCount ?? 0) >= 1);
+    assert.ok(snap1.events.some((e) => e.kind === 'romance'));
+
+    // Set secret pregnancy on v3 before Day 2 + expose_affair on Day 3
+    run.villagers[2].pregnantBy = {
+      partnerId: 'v1',
+      partnerName: run.villagers[0].name,
+      sinceDay: 1,
+      secret: true,
+    };
+
+    const snap2 = await runSingleDay(run, runner, () => {});
+    assert.ok((run.villagers[0].stats.intimaciesCount ?? 0) >= 1);
+    assert.ok((run.villagers[0].stats.affairsCount ?? 0) >= 1);
+    assert.ok(
+      snap2.events.some((e) => e.kind === 'scandal'),
+      'affair in same zone as spouse should trigger scandal',
+    );
+    assert.ok(run.villagers[0].loverIds?.includes('v3'));
+
+    // Day 3: expose_affair god intervention + breakup
+    run.pendingInterventions.push({
+      id: 'inv-expose',
+      type: 'expose_affair',
+      queuedAtDay: 2,
+    });
+    const snap3 = await runSingleDay(run, runner, () => {});
+    assert.ok(
+      snap3.events.some(
+        (e) => e.kind === 'scandal' || (e.kind === 'god' && e.visibility === 'public'),
+      ),
+    );
+    assert.equal(run.villagers[1].spouseId, undefined);
+    assert.equal(run.villagers[0].spouseId, undefined);
+    assert.ok((run.villagers[1].stats.heartbreaksCount ?? 0) >= 1);
+  });
+
+  it('simulates DF build, explore artifact, salt_plague + treat cure, ritual/faction emergence, drop_artifact, random events & markdown export', async () => {
+    const run = createGameRun({
+      scenario: 'standard',
+      worldBiome: 'sunken_reef',
+      villagerCount: 4,
+      totalDays: 8,
+      seed: 202607,
+      cleanupAgySessions: false,
+    });
+
+    run.granary.wood = 12;
+    run.granary.fish = 10;
+    run.granary.water = 10;
+
+    // Ensure high mutual trust between v1 & v2 for cult/faction emergence
+    run.villagers[0].trust.v2 = 45;
+    run.villagers[1].trust.v1 = 45;
+
+    // Put a hidden artifact at v3's explore zone to maximize discovery determinism across days
+    const targetZone = run.world!.hiddenArtifacts[0].foundZone;
+
+    // Day 1 dawn: infect v4 with salt_plague and drop a procedural artifact via god interventions
+    run.pendingInterventions.push(
+      {
+        id: 'inv-plague',
+        type: 'salt_plague',
+        targetVillagerId: 'v4',
+        queuedAtDay: 0,
+      },
+      {
+        id: 'inv-drop',
+        type: 'drop_artifact',
+        queuedAtDay: 0,
+      },
+    );
+
+    const runner: AgyDecisionRunner = async (req) => {
+      if (req.day === 1) {
+        const actions: Record<string, VillagerDecision> = {
+          v1: {
+            moveTo: 'forest',
+            action: 'build',
+            structureType: 'shelter',
+            innerThought: '先搭起避风木屋防寒防雨。',
+            mood: 'hopeful',
+          },
+          v2: {
+            moveTo: 'campfire',
+            action: 'treat',
+            targetVillagerId: 'v4',
+            innerThought: '赶紧治好黑盐热，免得传染全岛。',
+            mood: 'calm',
+          },
+          v3: {
+            moveTo: targetZone,
+            action: 'explore',
+            innerThought: '翻一翻这处废墟，看有无旧世遗物。',
+            mood: 'hopeful',
+          },
+          v4: {
+            moveTo: 'obelisk',
+            action: 'ritual',
+            ritualKind: 'bless',
+            innerThought: '向黑曜石碑祈求庇佑。',
+            mood: 'fanatic',
+          },
+        };
+        return { decision: actions[req.villagerId], usage: makeUsage(90) };
+      }
+
+      // Day 2: v1 founds a cult faction at obelisk with v2 in same zone, v3 keeps exploring
+      const actions: Record<string, VillagerDecision> = {
+        v1: {
+          moveTo: 'obelisk',
+          action: 'ritual',
+          ritualKind: 'cult',
+          innerThought: '凝聚盟友成立守望结社。',
+          mood: 'fanatic',
+        },
+        v2: {
+          moveTo: 'obelisk',
+          action: 'build',
+          structureType: 'palisade',
+          innerThought: '加固粮仓木栅。',
+          mood: 'calm',
+        },
+        v3: {
+          moveTo: targetZone,
+          action: 'explore',
+          innerThought: '继续搜索废墟。',
+          mood: 'hopeful',
+        },
+        v4: {
+          moveTo: 'campfire',
+          action: 'rest',
+          innerThought: '休养康复。',
+          mood: 'calm',
+        },
+      };
+      return { decision: actions[req.villagerId], usage: makeUsage(85) };
+    };
+
+    const snap1 = await runSingleDay(run, runner, () => {});
+    // Shelter built & stored in snapshot
+    assert.ok(run.structures?.some((s) => s.type === 'shelter'));
+    assert.ok(snap1.structures?.some((s) => s.type === 'shelter'));
+    assert.ok((run.villagers[0].stats.buildsCount ?? 0) >= 1);
+
+    // drop_artifact produced a real artifact event
+    assert.ok(snap1.events.some((e) => e.kind === 'artifact'));
+
+    // salt_plague fired and v2 treated v4 cleanly
+    assert.ok(snap1.events.some((e) => e.kind === 'disease'));
+    assert.ok((run.villagers[1].stats.healsCount ?? 0) >= 1);
+    assert.equal(
+      run.villagers[3].conditions?.some((c) => c.type === 'salt_fever') ?? false,
+      false,
+      'v4 salt_fever should be cured by treat',
+    );
+    assert.ok((run.villagers[2].stats.explorationsCount ?? 0) >= 1);
+    assert.ok((run.villagers[3].stats.ritualsCount ?? 0) >= 1);
+
+    const snap2 = await runSingleDay(run, runner, () => {});
+    assert.ok((run.structures?.length ?? 0) >= 2);
+    assert.ok(
+      (run.factions?.length ?? 0) >= 1,
+      'cult ritual or nightly emergence should create a faction',
+    );
+    assert.ok((snap2.factions?.length ?? 0) >= 1);
+
+    // Verify prompt includes dynamic world name, zones, structures, factions
+    const prompt = buildVillagerPrompt({
+      run,
+      day: 3,
+      weather: 'cloudy',
+      villager: run.villagers[0],
+      dawnEvents: [],
+    });
+    assert.ok(prompt.includes(run.world!.worldName));
+    assert.ok(prompt.includes('避风木屋'));
+    assert.ok(prompt.includes('心动'));
+
+    // Verify Markdown export includes procedural world pre-history & civilization heritage
+    const md = formatRunMarkdown(run);
+    assert.ok(md.includes('## 孤岛创世前史'));
+    assert.ok(md.includes('## 文明遗产：婚恋、筑造、遗物与结社'));
+    assert.ok(md.includes('避风木屋'));
+
+    // Verify daily random events trigger cleanly over multiple days without throwing
+    let randomEventCount = snap1.events.filter((e) => e.kind === 'random').length +
+      snap2.events.filter((e) => e.kind === 'random').length;
+    for (let d = 0; d < 4 && run.status !== 'completed'; d += 1) {
+      const s = await runSingleDay(run, runner, () => {});
+      randomEventCount += s.events.filter((e) => e.kind === 'random').length;
+    }
+    assert.ok(
+      randomEventCount >= 1,
+      'expected at least one daily random event across 6 simulated days',
+    );
+  });
+});
+
+describe('Prefix-cache friendly prompt layering & per-model warm-lead scheduling', () => {
+  it('shares byte-identical Tier 0 + Tier 1 + Tier 2 (>60% of prompt, no 【你自己】 or zone leaks) across villagers on the same day', () => {
+    const run = createGameRun({
+      scenario: 'standard',
+      worldBiome: 'salt_atoll',
+      villagerCount: 4,
+      totalDays: 10,
+      seed: 334455,
+    });
+    run.villagers[0].zone = 'granary';
+    run.villagers[1].zone = 'shore';
+    run.villagers[2].zone = 'forest';
+
+    const dawnEvents = [
+      {
+        id: 'ev-pub-1',
+        day: 1,
+        kind: 'world' as const,
+        visibility: 'public' as const,
+        summary: '清晨海潮退去，露出一艘半沉铁壳。',
+      },
+      {
+        id: 'ev-zone-1',
+        day: 1,
+        kind: 'world' as const,
+        visibility: 'zone' as const,
+        zone: 'shore' as const,
+        summary: '东岸礁缝里隐约有铁箱闪光（仅东岸同区可见）。',
+      },
+    ];
+
+    const t1 = buildPromptTiers({
+      run,
+      day: 1,
+      weather: 'cloudy',
+      villager: run.villagers[0],
+      dawnEvents,
+    });
+    const t2 = buildPromptTiers({
+      run,
+      day: 1,
+      weather: 'cloudy',
+      villager: run.villagers[1],
+      dawnEvents,
+    });
+    const t3 = buildPromptTiers({
+      run,
+      day: 1,
+      weather: 'cloudy',
+      villager: run.villagers[2],
+      dawnEvents,
+    });
+
+    const shared1 = [t1.tier0GlobalStatic, t1.tier1WorldStatic, t1.tier2DayPublic].join('\n\n');
+    const shared2 = [t2.tier0GlobalStatic, t2.tier1WorldStatic, t2.tier2DayPublic].join('\n\n');
+    const shared3 = [t3.tier0GlobalStatic, t3.tier1WorldStatic, t3.tier2DayPublic].join('\n\n');
+
+    // Byte-for-byte identical across all villagers on the same day!
+    assert.equal(shared1, shared2);
+    assert.equal(shared2, shared3);
+    assert.equal(shared1.includes('【你自己】'), false);
+    assert.equal(shared1.includes('仅东岸同区可见'), false);
+
+    // Zone-scoped dawn event appears ONLY in v2's Tier 3 (who is at shore)
+    assert.equal(t1.tier3VillagerPrivate.includes('仅东岸同区可见'), false);
+    assert.equal(t2.tier3VillagerPrivate.includes('仅东岸同区可见'), true);
+
+    const p1 = buildVillagerPrompt({
+      run,
+      day: 1,
+      weather: 'cloudy',
+      villager: run.villagers[0],
+      dawnEvents,
+    });
+    const p2 = buildVillagerPrompt({
+      run,
+      day: 1,
+      weather: 'cloudy',
+      villager: run.villagers[1],
+      dawnEvents,
+    });
+    assert.ok(p1.startsWith(shared1));
+    assert.ok(p2.startsWith(shared2));
+
+    const ratio = shared1.length / p1.length;
+    assert.ok(
+      ratio > 0.6,
+      `expected shared prefix > 60% of full prompt, got ${(ratio * 100).toFixed(1)}%`,
+    );
+  });
+
+  it('keeps Tier 0 + Tier 1 byte-identical across Day 1 and Day 2 of the same run', async () => {
+    const run = createGameRun({
+      scenario: 'obelisk',
+      worldBiome: 'volcanic_ash',
+      villagerCount: 4,
+      totalDays: 8,
+      seed: 667788,
+      cleanupAgySessions: false,
+    });
+
+    const d1Tiers = buildPromptTiers({
+      run,
+      day: 1,
+      weather: 'sunny',
+      villager: run.villagers[0],
+      dawnEvents: [],
+    });
+
+    // Advance Day 1 so positions, granary, inscriptions, history all change
+    const runner: AgyDecisionRunner = async (req) => ({
+      decision: {
+        moveTo: 'obelisk',
+        action: 'carve_obelisk',
+        inscriptionText: `第${req.day}日测试铭文-${req.villagerId}`,
+        innerThought: '刻下印记。',
+        mood: 'fanatic',
+      },
+      usage: makeUsage(60),
+    });
+    await runSingleDay(run, runner, () => {});
+
+    const d2Tiers = buildPromptTiers({
+      run,
+      day: 2,
+      weather: 'storm',
+      villager: run.villagers[1],
+      dawnEvents: [],
+    });
+
+    const d1Static = [d1Tiers.tier0GlobalStatic, d1Tiers.tier1WorldStatic].join('\n\n');
+    const d2Static = [d2Tiers.tier0GlobalStatic, d2Tiers.tier1WorldStatic].join('\n\n');
+    assert.equal(d1Static, d2Static);
+    assert.notEqual(d1Tiers.tier2DayPublic, d2Tiers.tier2DayPublic);
+  });
+
+  it('keeps buildCharacterGenPrompt static prefix identical across varying count, theme, and existingNames', () => {
+    const pA = buildCharacterGenPrompt({
+      count: 2,
+      theme: '赛博拾荒者',
+      existingNames: ['周砚', '林昭'],
+    });
+    const pB = buildCharacterGenPrompt({
+      count: 6,
+      theme: '全员影帝',
+      existingNames: ['沈雾', '陆九', '许微', '韩岳'],
+    });
+
+    let commonLen = 0;
+    const minLen = Math.min(pA.length, pB.length);
+    while (commonLen < minLen && pA[commonLen] === pB[commonLen]) {
+      commonLen += 1;
+    }
+
+    const marker = '=== 本次生成任务参数 ===';
+    assert.ok(pA.includes(marker) && pB.includes(marker));
+    assert.ok(
+      commonLen >= pA.indexOf(marker) + marker.length,
+      'entire static prefix before dynamic params must be byte-identical',
+    );
+    assert.ok(
+      commonLen / minLen > 0.65,
+      `expected static character-gen prefix > 65%, got ${((commonLen / minLen) * 100).toFixed(1)}%`,
+    );
+  });
+
+  it('warms prefix cache with 1 lead villager before fanning out remaining same-model villagers concurrently', async () => {
+    const run = createGameRun({
+      villagerCount: 4,
+      totalDays: 5,
+      concurrency: 3,
+      defaultModelId: 'gemini-helium-low',
+      seed: 998877,
+      cleanupAgySessions: false,
+    });
+
+    const timeline: string[] = [];
+    let inFlight = 0;
+    let maxFollowerInFlight = 0;
+    let leadFinishedAt = -1;
+    const followerStartedAt: Record<string, number> = {};
+    let tick = 0;
+
+    const runner: AgyDecisionRunner = async (req) => {
+      const myStart = ++tick;
+      timeline.push(`start:${req.villagerId}`);
+      inFlight += 1;
+      if (req.villagerId !== 'v1') {
+        followerStartedAt[req.villagerId] = myStart;
+        maxFollowerInFlight = Math.max(maxFollowerInFlight, inFlight);
+      }
+
+      await new Promise((r) => setTimeout(r, req.villagerId === 'v1' ? 25 : 40));
+
+      inFlight -= 1;
+      const myEnd = ++tick;
+      timeline.push(`end:${req.villagerId}`);
+      if (req.villagerId === 'v1') {
+        leadFinishedAt = myEnd;
+      }
+
+      return {
+        decision: {
+          moveTo: 'campfire',
+          action: 'rest',
+          innerThought: '缓存预热测试。',
+          mood: 'calm',
+        },
+        usage: makeUsage(60),
+      };
+    };
+
+    await runSingleDay(run, runner, () => {});
+
+    // v1 (the cache-warm lead) MUST finish before ANY of v2/v3/v4 starts!
+    assert.ok(leadFinishedAt > 0);
+    for (const fid of ['v2', 'v3', 'v4']) {
+      assert.ok(
+        followerStartedAt[fid] > leadFinishedAt,
+        `expected ${fid} to start after v1 finished, timeline=${timeline.join(', ')}`,
+      );
+    }
+
+    // Remaining 3 villagers ran concurrently with concurrency=3!
+    assert.equal(
+      maxFollowerInFlight,
+      3,
+      `expected 3 concurrent followers after warm-lead, got ${maxFollowerInFlight}`,
+    );
   });
 });

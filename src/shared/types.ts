@@ -28,6 +28,8 @@ export interface AgyModelsResponse {
 
 export type ScenarioId = 'standard' | 'famine' | 'obelisk' | 'paranoia';
 
+export type GenderType = '男' | '女' | '非二元';
+
 export type ZoneId =
   | 'campfire'
   | 'shore'
@@ -36,6 +38,173 @@ export type ZoneId =
   | 'granary'
   | 'obelisk'
   | 'cliff';
+
+export type WorldBiomeId =
+  | 'salt_atoll'
+  | 'volcanic_ash'
+  | 'sunken_reef'
+  | 'toxic_marsh'
+  | 'frost_basalt'
+  | 'rust_wasteland';
+
+export type TerrainTile =
+  | 'ocean'
+  | 'shallow'
+  | 'beach'
+  | 'grass'
+  | 'forest'
+  | 'rock'
+  | 'clearing'
+  | 'spring'
+  | 'marsh'
+  | 'basalt'
+  | 'ruins'
+  | 'saltflat'
+  | 'ash';
+
+export interface WorldZone {
+  id: ZoneId;
+  name: string;
+  baseKind: ZoneId;
+  shortDesc: string;
+  resourceHint: string;
+  x: number;
+  y: number;
+  accent: string;
+  symbol: string;
+  /** 0..100: higher privacy reduces chance of whispers/affairs being caught */
+  privacy: number;
+  /** 0..100: environmental danger during harsh weather or exploration */
+  hazardLevel: number;
+  /** 0.7..1.5: resource yield modifier for this procedural zone */
+  richness: number;
+  /** One-line Dwarf Fortress style landmark pre-history */
+  historyLine: string;
+}
+
+export interface WorldHistoryEvent {
+  id: string;
+  yearLabel: string;
+  title: string;
+  summary: string;
+  zoneId?: ZoneId;
+  tone: 'founding' | 'cataclysm' | 'wreck' | 'cult' | 'omen';
+}
+
+export type WorldMutatorId =
+  | 'magnetic_obelisk'
+  | 'fertile_shoals'
+  | 'aphrodisiac_spores'
+  | 'bitter_tide'
+  | 'whispering_caves'
+  | 'cursed_wreckage'
+  | 'blood_cult_ruins'
+  | 'abundant_timber';
+
+export interface WorldMutator {
+  id: WorldMutatorId;
+  name: string;
+  icon: string;
+  effectSummary: string;
+}
+
+export type ArtifactEffectType =
+  | 'charisma'
+  | 'stealth'
+  | 'medical'
+  | 'sanity_shield'
+  | 'romance_aura'
+  | 'obelisk_power'
+  | 'harvest_boost';
+
+export interface IslandArtifact {
+  id: string;
+  name: string;
+  glyph: string;
+  originStory: string;
+  effectType: ArtifactEffectType;
+  effectDesc: string;
+  foundZone: ZoneId;
+  discoveredDay?: number;
+  holderId?: string;
+}
+
+export type StructureType =
+  | 'watchtower'
+  | 'smokehouse'
+  | 'shelter'
+  | 'shrine'
+  | 'still'
+  | 'palisade';
+
+export interface CampStructure {
+  id: string;
+  type: StructureType;
+  name: string;
+  zone: ZoneId;
+  builtDay: number;
+  builderId: string;
+  builderName: string;
+  durability: number;
+  effectDesc: string;
+}
+
+export type ConditionType =
+  | 'salt_fever'
+  | 'paranoia_rot'
+  | 'injured'
+  | 'lovesick'
+  | 'pregnant'
+  | 'blessed';
+
+export interface VillagerCondition {
+  type: ConditionType;
+  label: string;
+  sinceDay: number;
+  severity: number;
+  sourceId?: string;
+  detail?: string;
+}
+
+export interface CampFaction {
+  id: string;
+  name: string;
+  creed: string;
+  color: string;
+  foundedDay: number;
+  founderId: string;
+  memberIds: string[];
+}
+
+export interface WorldPalette {
+  oceanDeep: string;
+  oceanMid: string;
+  shallow: string;
+  beach: string;
+  landLow: string;
+  landHigh: string;
+  forest: string;
+  rock: string;
+  accent: string;
+}
+
+export interface GeneratedWorld {
+  seed: number;
+  worldName: string;
+  epithet: string;
+  biome: WorldBiomeId;
+  biomeName: string;
+  climateTag: string;
+  width: number;
+  height: number;
+  grid: TerrainTile[][];
+  zones: WorldZone[];
+  history: WorldHistoryEvent[];
+  mutators: WorldMutator[];
+  hiddenArtifacts: IslandArtifact[];
+  openingInscription: string;
+  palette: WorldPalette;
+}
 
 export type WeatherType =
   | 'sunny'
@@ -53,7 +222,9 @@ export type MoodType =
   | 'scheming'
   | 'fanatic'
   | 'desperate'
-  | 'triumphant';
+  | 'triumphant'
+  | 'smitten'
+  | 'heartbroken';
 
 export type ActionType =
   | 'gather'
@@ -65,7 +236,15 @@ export type ActionType =
   | 'carve_obelisk'
   | 'spread_rumor'
   | 'accuse'
-  | 'rest';
+  | 'rest'
+  | 'flirt'
+  | 'intimate'
+  | 'marry'
+  | 'breakup'
+  | 'build'
+  | 'explore'
+  | 'treat'
+  | 'ritual';
 
 export type ResourceType = 'fish' | 'wood' | 'water';
 
@@ -89,6 +268,9 @@ export interface CharacterProfile {
   id: string;
   name: string;
   roleTitle: string;
+  gender?: GenderType;
+  faction?: string;
+  backstory?: string;
   avatarColor: string;
   glyph: string;
   personality: string;
@@ -103,6 +285,9 @@ export interface RosterSlotConfig {
   characterId?: string;
   name: string;
   roleTitle: string;
+  gender?: GenderType;
+  faction?: string;
+  backstory?: string;
   avatarColor: string;
   glyph?: string;
   personality: string;
@@ -116,6 +301,7 @@ export interface RosterSlotConfig {
 export interface GameConfig {
   title: string;
   scenario: ScenarioId;
+  worldBiome?: WorldBiomeId | 'random';
   totalDays: number;
   villagerCount: number;
   defaultModelId: string;
@@ -136,6 +322,8 @@ export interface VillagerDecision {
   targetVillagerId?: string;
   resource?: ResourceType;
   amount?: number;
+  structureType?: StructureType;
+  ritualKind?: 'bless' | 'curse' | 'cult';
   publicSpeech?: string;
   privateWhisper?: string;
   inscriptionText?: string;
@@ -143,6 +331,7 @@ export interface VillagerDecision {
   innerThought: string;
   mood: MoodType;
   trustDeltas?: Record<string, number>;
+  romanceDeltas?: Record<string, number>;
 }
 
 export interface VillagerStats {
@@ -152,6 +341,22 @@ export interface VillagerStats {
   carvingsCount: number;
   contributionsCount: number;
   accusationsCount: number;
+  flirtsCount?: number;
+  intimaciesCount?: number;
+  affairsCount?: number;
+  marriagesCount?: number;
+  heartbreaksCount?: number;
+  buildsCount?: number;
+  explorationsCount?: number;
+  healsCount?: number;
+  ritualsCount?: number;
+}
+
+export interface PregnancyState {
+  partnerId: string;
+  partnerName: string;
+  sinceDay: number;
+  secret?: boolean;
 }
 
 export interface VillagerState {
@@ -159,6 +364,9 @@ export interface VillagerState {
   slot: number;
   name: string;
   roleTitle: string;
+  gender?: GenderType;
+  faction?: string;
+  backstory?: string;
   avatarColor: string;
   glyph: string;
   personality: string;
@@ -177,6 +385,15 @@ export interface VillagerState {
   inventory: Inventory;
   mood: MoodType;
   trust: Record<string, number>;
+  romance?: Record<string, number>;
+  loverIds?: string[];
+  spouseId?: string;
+  marriageDay?: number;
+  pregnantBy?: PregnancyState;
+  lastIntimacyDay?: number;
+  conditions?: VillagerCondition[];
+  artifactIds?: string[];
+  factionId?: string;
   memories: string[];
   lastSpeech?: string;
   lastWhisper?: {
@@ -201,7 +418,11 @@ export type GodInterventionType =
   | 'blood_eclipse'
   | 'crown_chosen'
   | 'extinguish_fire'
-  | 'whisper_all';
+  | 'whisper_all'
+  | 'aphrodisiac_mist'
+  | 'expose_affair'
+  | 'salt_plague'
+  | 'drop_artifact';
 
 export interface IslandEra {
   id: string;
@@ -216,7 +437,10 @@ export type LegendTone =
   | 'betrayal'
   | 'ascension'
   | 'tragedy'
-  | 'miracle';
+  | 'miracle'
+  | 'romance'
+  | 'scandal'
+  | 'discovery';
 
 export interface LegendEntry {
   id: string;
@@ -283,7 +507,14 @@ export type DayEventKind =
   | 'vote'
   | 'death'
   | 'god'
-  | 'error';
+  | 'error'
+  | 'romance'
+  | 'scandal'
+  | 'random'
+  | 'structure'
+  | 'artifact'
+  | 'disease'
+  | 'ritual';
 
 export interface DayEvent {
   id: string;
@@ -319,6 +550,9 @@ export interface DaySnapshot {
   leaderId?: string;
   era?: IslandEra;
   villagers: VillagerState[];
+  structures?: CampStructure[];
+  artifacts?: IslandArtifact[];
+  factions?: CampFaction[];
   events: DayEvent[];
   newInscriptions: StoneInscription[];
   newRumors: RumorRecord[];
@@ -371,6 +605,7 @@ export interface GameRun {
   updatedAt: string;
   status: RunStatus;
   config: GameConfig;
+  world?: GeneratedWorld;
   currentDay: number;
   weather: WeatherType;
   granary: Inventory;
@@ -378,12 +613,17 @@ export interface GameRun {
   leaderId?: string;
   era?: IslandEra;
   villagers: VillagerState[];
+  structures?: CampStructure[];
+  artifacts?: IslandArtifact[];
+  factions?: CampFaction[];
   inscriptions: StoneInscription[];
   rumors: RumorRecord[];
   legends?: LegendEntry[];
   activeDilemma?: FateDilemma | null;
   resolvedDilemmas?: FateDilemma[];
   meddlingCount?: number;
+  recentRandomEventIds?: string[];
+  aphrodisiacNightDay?: number;
   pendingInterventions: GodIntervention[];
   history: DaySnapshot[];
   usage: TokenUsage;
@@ -404,6 +644,8 @@ export interface RunSummary {
   defaultModelId: string;
   defaultEffort: EffortLevel;
   scenario: ScenarioId;
+  worldName?: string;
+  biomeName?: string;
   totalTokens: number;
   endingArchetype?: string;
 }

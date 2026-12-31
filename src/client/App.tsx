@@ -92,6 +92,7 @@ export function App() {
   // Theater UI states
   const [activeTab, setActiveTab] = useState<RightTabId>('feed');
   const [godView, setGodView] = useState<boolean>(true);
+  const [showRomanceLinks, setShowRomanceLinks] = useState<boolean>(true);
   const [selectedVillagerId, setSelectedVillagerId] = useState<string | null>(
     null,
   );
@@ -361,6 +362,9 @@ export function App() {
               leaderId: ev.snapshot.leaderId,
               era: ev.era ?? ev.snapshot.era ?? prev.era,
               villagers: ev.snapshot.villagers,
+              structures: ev.snapshot.structures ?? prev.structures,
+              artifacts: ev.snapshot.artifacts ?? prev.artifacts,
+              factions: ev.snapshot.factions ?? prev.factions,
               inscriptions: dedupeById([
                 ...prev.inscriptions,
                 ...ev.snapshot.newInscriptions,
@@ -659,6 +663,27 @@ export function App() {
     .map((id) => view.villagers.find((v) => v.id === id)?.name)
     .filter(Boolean) as string[];
 
+  const marriedPairsCount = (() => {
+    const seen = new Set<string>();
+    for (const v of view.villagers) {
+      if (!v.alive || v.exiled || !v.spouseId) continue;
+      const partner = view.villagers.find((x) => x.id === v.spouseId);
+      if (partner && partner.alive && !partner.exiled) {
+        const key = [v.id, v.spouseId].sort().join(':');
+        seen.add(key);
+      }
+    }
+    return seen.size;
+  })();
+  const discoveredArtifactsCount = view.artifacts.length;
+  const structuresCount = view.structures.length;
+  const factionsCount = view.factions.length;
+  const promptTotalTokens = run.usage.inputTokens + run.usage.cacheReadTokens;
+  const cacheHitRate =
+    promptTotalTokens > 0
+      ? Math.round((run.usage.cacheReadTokens / promptTotalTokens) * 100)
+      : null;
+
   const isFinished = run.status === 'completed' || run.status === 'failed';
   const isRunning = run.status === 'running';
   const isIntermission = isRunning && nextDayAt !== null && !isFinished;
@@ -866,6 +891,14 @@ export function App() {
                 : ''}
               · {run.usage.calls}次
             </span>
+            {cacheHitRate !== null && (
+              <span
+                className={`cache-hit-badge${cacheHitRate >= 70 ? ' high' : ''}`}
+                title={`缓存命中：${formatTokens(run.usage.cacheReadTokens)} / 总提示输入 ${formatTokens(promptTotalTokens)}（新增未缓存 ${formatTokens(run.usage.inputTokens)}） · 4层前缀缓存+首单预热`}
+              >
+                ⚡ 缓存命中 {cacheHitRate}%
+              </span>
+            )}
           </div>
         </div>
       </header>
@@ -1008,6 +1041,60 @@ export function App() {
       <main className="theater-main">
         {/* Left: Wasteland Island Canvas + Epic Banner + Fate Dilemma + Roster */}
         <section className="stage-column" aria-label="孤岛沙盘">
+          <div className="theater-world-strip">
+            <div className="world-strip-left">
+              {run.world ? (
+                <>
+                  <strong className="world-strip-name" title={run.world.epithet}>
+                    🗺 {run.world.worldName}
+                  </strong>
+                  <span className="world-strip-biome">
+                    {run.world.biomeName}
+                  </span>
+                  {run.world.mutators.length > 0 && (
+                    <div className="world-strip-mutators">
+                      {run.world.mutators.map((m) => (
+                        <span
+                          key={m.id}
+                          className="world-strip-mutator"
+                          title={m.effectSummary}
+                        >
+                          {m.icon} {m.name}
+                        </span>
+                      ))}
+                    </div>
+                  )}
+                </>
+              ) : (
+                <span className="world-strip-biome">第四〇号漂流礁</span>
+              )}
+            </div>
+
+            <div className="world-strip-right num">
+              <span className="world-stat-pill" title="营地已建废土设施数">
+                🏗 设施 {structuresCount}
+              </span>
+              <span className="world-stat-pill" title="已出土传奇遗物数">
+                ✦ 遗物 {discoveredArtifactsCount}
+              </span>
+              <span className="world-stat-pill rose" title="当前存活已婚配偶对数">
+                💍 配偶 {marriedPairsCount}对
+              </span>
+              <span className="world-stat-pill" title="岛上已形成秘密结社数">
+                ⚑ 结社 {factionsCount}
+              </span>
+              <button
+                type="button"
+                className={`btn-romance-layer${showRomanceLinks ? ' active' : ''}`}
+                aria-pressed={showRomanceLinks}
+                title="在孤岛地图上显示/隐藏情欲心动、配偶金环与私会连线"
+                onClick={() => setShowRomanceLinks((v) => !v)}
+              >
+                ❤ 情欲图层
+              </button>
+            </div>
+          </div>
+
           <div className="stage-canvas-wrap">
             <IslandCanvas
               villagers={view.villagers}
@@ -1018,6 +1105,11 @@ export function App() {
               selectedVillagerId={selectedVillager?.id ?? null}
               thinkingVillagerIds={view.thinkingVillagerIds}
               godView={godView}
+              world={run.world}
+              structures={view.structures}
+              artifacts={view.artifacts}
+              factions={view.factions}
+              showRomanceLinks={showRomanceLinks}
               onSelectVillager={handleSelectVillager}
             />
 
@@ -1162,6 +1254,7 @@ export function App() {
                 events={view.events}
                 appliedInterventions={view.appliedInterventions}
                 godView={godView}
+                world={run.world}
                 onToggleGodView={setGodView}
                 onSelectVillager={handleSelectVillager}
               />
@@ -1176,6 +1269,10 @@ export function App() {
                     ? view.thinkingVillagerIds.includes(selectedVillager.id)
                     : false
                 }
+                world={run.world}
+                artifacts={view.artifacts}
+                factions={view.factions}
+                events={view.events}
                 onSelectVillager={handleSelectVillager}
               />
             )}
@@ -1190,6 +1287,10 @@ export function App() {
                 inscriptions={view.inscriptions}
                 rumors={view.rumors}
                 villagers={view.villagers}
+                world={run.world}
+                structures={view.structures}
+                artifacts={view.artifacts}
+                factions={view.factions}
                 onSelectVillager={handleSelectVillager}
               />
             )}
@@ -1250,6 +1351,12 @@ export function App() {
         defaultEffort={run.config.defaultEffort}
         ending={run.ending}
         usage={run.usage}
+        world={run.world}
+        structures={view.structures}
+        artifacts={view.artifacts}
+        factions={view.factions}
+        villagers={run.villagers}
+        legends={run.legends}
         onClose={() => setEndingOpen(false)}
         onReplayFromDayOne={() => {
           if (historyDays.length > 0) {

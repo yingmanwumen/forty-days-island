@@ -2,13 +2,17 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import { WORLD_LORE } from '../shared/lore.js';
 import {
+  MAX_BACKSTORY_LEN,
+  MAX_FACTION_LEN,
   MAX_FLAW_LEN,
   MAX_NAME_LEN,
   MAX_PERSONALITY_LEN,
   MAX_ROLE_TITLE_LEN,
   MAX_SECRET_GOAL_LEN,
   normalizeAvatarColor,
+  normalizeGender,
   normalizeZone,
   pickGlyphFromName,
   truncateText,
@@ -20,8 +24,10 @@ import type {
   AgyModelVariant,
   ChronicleSaga,
   EffortLevel,
+  GenderType,
   MoodType,
   ResourceType,
+  StructureType,
   TokenUsage,
   VillagerDecision,
   VillagerEpitaph,
@@ -52,6 +58,14 @@ const VALID_ACTIONS = new Set<ActionType>([
   'spread_rumor',
   'accuse',
   'rest',
+  'flirt',
+  'intimate',
+  'marry',
+  'breakup',
+  'build',
+  'explore',
+  'treat',
+  'ritual',
 ]);
 
 const VALID_MOODS = new Set<MoodType>([
@@ -63,9 +77,26 @@ const VALID_MOODS = new Set<MoodType>([
   'fanatic',
   'desperate',
   'triumphant',
+  'smitten',
+  'heartbroken',
 ]);
 
 const VALID_RESOURCES = new Set<ResourceType>(['fish', 'wood', 'water']);
+
+const VALID_STRUCTURES = new Set<StructureType>([
+  'watchtower',
+  'smokehouse',
+  'shelter',
+  'shrine',
+  'still',
+  'palisade',
+]);
+
+const VALID_RITUAL_KINDS = new Set<'bless' | 'curse' | 'cult'>([
+  'bless',
+  'curse',
+  'cult',
+]);
 
 const EFFORT_SUFFIXES: ReadonlyArray<Exclude<EffortLevel, 'default'>> = [
   'low',
@@ -103,11 +134,24 @@ export const DECISION_JSON_SCHEMA_STRING = JSON.stringify({
         'spread_rumor',
         'accuse',
         'rest',
+        'flirt',
+        'intimate',
+        'marry',
+        'breakup',
+        'build',
+        'explore',
+        'treat',
+        'ritual',
       ],
     },
     targetVillagerId: { type: 'string' },
     resource: { type: 'string', enum: ['fish', 'wood', 'water'] },
     amount: { type: 'integer', minimum: 1, maximum: 3 },
+    structureType: {
+      type: 'string',
+      enum: ['watchtower', 'smokehouse', 'shelter', 'shrine', 'still', 'palisade'],
+    },
+    ritualKind: { type: 'string', enum: ['bless', 'curse', 'cult'] },
     publicSpeech: { type: 'string' },
     privateWhisper: { type: 'string' },
     inscriptionText: { type: 'string' },
@@ -124,11 +168,17 @@ export const DECISION_JSON_SCHEMA_STRING = JSON.stringify({
         'fanatic',
         'desperate',
         'triumphant',
+        'smitten',
+        'heartbroken',
       ],
     },
     trustDeltas: {
       type: 'object',
       additionalProperties: { type: 'integer', minimum: -20, maximum: 20 },
+    },
+    romanceDeltas: {
+      type: 'object',
+      additionalProperties: { type: 'integer', minimum: -30, maximum: 30 },
     },
   },
 });
@@ -187,6 +237,9 @@ export const CHARACTER_GEN_JSON_SCHEMA_STRING = JSON.stringify({
         required: [
           'name',
           'roleTitle',
+          'gender',
+          'faction',
+          'backstory',
           'personality',
           'secretGoal',
           'flaw',
@@ -196,6 +249,9 @@ export const CHARACTER_GEN_JSON_SCHEMA_STRING = JSON.stringify({
         properties: {
           name: { type: 'string' },
           roleTitle: { type: 'string' },
+          gender: { type: 'string', enum: ['男', '女', '非二元'] },
+          faction: { type: 'string' },
+          backstory: { type: 'string' },
           personality: { type: 'string' },
           secretGoal: { type: 'string' },
           flaw: { type: 'string' },
@@ -221,6 +277,9 @@ export const CHARACTER_GEN_JSON_SCHEMA_STRING = JSON.stringify({
 export interface GeneratedCharacterDraft {
   name: string;
   roleTitle: string;
+  gender?: GenderType;
+  faction?: string;
+  backstory?: string;
   avatarColor: string;
   glyph: string;
   personality: string;
@@ -733,29 +792,44 @@ export function normalizeDecision(
     amount = Math.max(1, Math.min(3, Math.round(obj.amount)));
   }
 
-  let trustDeltas: Record<string, number> | undefined;
-  if (
-    obj.trustDeltas &&
-    typeof obj.trustDeltas === 'object' &&
-    !Array.isArray(obj.trustDeltas)
-  ) {
+  const rawStructure =
+    typeof obj.structureType === 'string' ? obj.structureType.trim() : '';
+  const structureType: StructureType | undefined = VALID_STRUCTURES.has(
+    rawStructure as StructureType,
+  )
+    ? (rawStructure as StructureType)
+    : undefined;
+
+  const rawRitual =
+    typeof obj.ritualKind === 'string' ? obj.ritualKind.trim() : '';
+  const ritualKind: 'bless' | 'curse' | 'cult' | undefined =
+    VALID_RITUAL_KINDS.has(rawRitual as 'bless' | 'curse' | 'cult')
+      ? (rawRitual as 'bless' | 'curse' | 'cult')
+      : undefined;
+
+  const parseDeltaMap = (
+    source: unknown,
+    limit: number,
+  ): Record<string, number> | undefined => {
+    if (!source || typeof source !== 'object' || Array.isArray(source)) {
+      return undefined;
+    }
     const normalized: Record<string, number> = {};
-    for (const [key, val] of Object.entries(
-      obj.trustDeltas as Record<string, unknown>,
-    )) {
+    for (const [key, val] of Object.entries(source as Record<string, unknown>)) {
       const targetId = resolveTarget(key);
       if (!targetId) continue;
       if (typeof val === 'number' && Number.isFinite(val)) {
-        const clamped = Math.max(-20, Math.min(20, Math.round(val)));
+        const clamped = Math.max(-limit, Math.min(limit, Math.round(val)));
         if (clamped !== 0) {
           normalized[targetId] = clamped;
         }
       }
     }
-    if (Object.keys(normalized).length > 0) {
-      trustDeltas = normalized;
-    }
-  }
+    return Object.keys(normalized).length > 0 ? normalized : undefined;
+  };
+
+  const trustDeltas = parseDeltaMap(obj.trustDeltas, 20);
+  const romanceDeltas = parseDeltaMap(obj.romanceDeltas, 30);
 
   return {
     moveTo,
@@ -763,6 +837,8 @@ export function normalizeDecision(
     targetVillagerId: resolveTarget(obj.targetVillagerId),
     resource,
     amount,
+    structureType,
+    ritualKind,
     publicSpeech: clampString(obj.publicSpeech, 140),
     privateWhisper: clampString(obj.privateWhisper, 140),
     inscriptionText: clampString(obj.inscriptionText, 90),
@@ -770,6 +846,7 @@ export function normalizeDecision(
     innerThought: clampString(obj.innerThought, 180) ?? '静观其变。',
     mood,
     trustDeltas,
+    romanceDeltas,
   };
 }
 
@@ -1263,6 +1340,10 @@ export function normalizeGeneratedCharacters(
     if (usedNames.has(nameKey)) continue;
     usedNames.add(nameKey);
 
+    const gender = normalizeGender(rec.gender);
+    const faction = truncateText(rec.faction, MAX_FACTION_LEN) || undefined;
+    const backstory =
+      truncateText(rec.backstory, MAX_BACKSTORY_LEN) || undefined;
     const flaw =
       truncateText(rec.flaw, MAX_FLAW_LEN) || '紧要关头常被私心与多疑反噬。';
     const startZone = normalizeZone(rec.startZone, 'campfire');
@@ -1272,6 +1353,9 @@ export function normalizeGeneratedCharacters(
     normalized.push({
       name,
       roleTitle,
+      ...(gender ? { gender } : {}),
+      ...(faction ? { faction } : {}),
+      ...(backstory ? { backstory } : {}),
       avatarColor,
       glyph,
       personality,
@@ -1284,6 +1368,39 @@ export function normalizeGeneratedCharacters(
   return normalized.length > 0 ? normalized : null;
 }
 
+const CHARACTER_GEN_STATIC_PREFIX: string = [
+  '你是暗黑废土孤岛社会实验游戏《荒岛四十天》的人物总策划。',
+  '【绝对规则】禁止调用任何工具、禁止读写文件、禁止执行命令，只输出纯 JSON 对象，不要 markdown 代码块或任何解释文字。',
+  '',
+  WORLD_LORE.characterGenPromptBlock,
+  '',
+  '【风格基调】',
+  '废土孤岛、黑盐渡船沉没、资源紧缺、黑曜石碑神秘低语、人前合作人后博弈；请原创极具戏剧张力、人性复杂、性别与阵营自然多元、彼此利益与情感容易碰撞的幸存者群像（既有野心家，也有隐忍潜伏者与痴情危险人物）。',
+  '',
+  '【合法初始区域 startZone（仅限以下 7 个英文 ID 之一，请尽量分散分布）】',
+  '- campfire（营火广场：公开演讲、舆论与投票中心）',
+  '- shore（东岸渔礁：捕鱼与39号船沉骸漂流物）',
+  '- forest（北坡密林：伐木、避雨岩洞与隐秘密会）',
+  '- spring（西谷淡泉：旧世滤石泉眼与平复心智）',
+  '- granary（公共粮仓：存粮与偷窃冲突高发地）',
+  '- obelisk（黑曜石碑：刻碑、预言与教义起源）',
+  '- cliff（南崖瞭望台：高危独处、短波遗迹与密谋）',
+  '',
+  '【字段要求】',
+  '- name：姓名（<= 12 字，2-4 个汉字或贴合主题的简短代号，有记忆点且彼此不重名）',
+  '- roleTitle：废土身份/前职业头衔（<= 16 字，如“前船医”“盐行估价师”）',
+  '- gender：性别，必须是 "男"、"女" 或 "非二元" 之一（保持多元自然搭配）',
+  '- faction：出身阵营（<= 24 字，优先出自盐港船工、旧世商帮、黑盐观测学会、灰潮拾荒客、港城巡防队、铁锈医社、无岸流民、暗潮信徒）',
+  '- backstory：登上第40号渡盐船前的隐秘前史（25-80 字，<= 120 字，交代逃债/寻亲/偷渡/押运/朝圣等具体来历）',
+  '- personality：外在性格、处世风格与情感气质（20-80 字，<= 120 字）',
+  '- secretGoal：不可告人的暗箱私密目标，能引发抢粮、结盟、传谣、立教、爱欲纠葛或放逐冲突（20-80 字，<= 120 字）',
+  '- flaw：容易被他人利用的致命性格或情感弱点（15-60 字，<= 100 字）',
+  '- startZone：上述 7 个合法区域 ID 之一',
+  '- avatarColor：暗色界面下清晰醒目的高对比 6 位十六进制颜色（如 #f59e0b、#38bdf8、#fb7185、#c084fc 等，尽量彼此区分）',
+  '',
+  '【输出格式】请严格仅输出一个 JSON 对象，格式为 {"characters": [ ... ]}，不要输出任何额外解释或 Markdown 说明。',
+].join('\n');
+
 export function buildCharacterGenPrompt(req: {
   count: number;
   theme?: string;
@@ -1295,35 +1412,18 @@ export function buildCharacterGenPrompt(req: {
     .map((n) => n.trim())
     .filter(Boolean);
 
-  const lines: string[] = [
-    `你是暗黑废土孤岛社会实验游戏《荒岛四十天》的人物总策划。`,
-    `请用中文原创生成 ${count} 名极具戏剧张力、人性复杂、彼此利益容易碰撞的荒岛幸存者角色。`,
+  return [
+    CHARACTER_GEN_STATIC_PREFIX,
+    '',
+    '=== 本次生成任务参数 ===',
+    `- 生成人数：严格原创生成 ${count} 名不重名的中文角色。`,
     theme
-      ? `【核心主题】所有人物必须紧扣主题「${theme}」，在身份、言谈气质、暗藏目标与致命弱点上体现鲜明特色。`
-      : `【风格基调】废土孤岛、资源紧缺、黑曜石碑神秘低语、人前合作人后博弈，既有野心家也有隐忍潜伏者。`,
+      ? `- 核心主题：在扎根《黑盐纪》世界观的基础上，所有人物必须紧扣主题「${theme}」，在身份、出身阵营、登船前史、暗藏目标与致命弱点上体现鲜明特色。`
+      : '- 核心主题：无额外限定主题，紧扣黑盐纪孤岛生存与人性博弈自由发挥。',
     avoidNames.length > 0
-      ? `【禁止重名】绝对不要使用以下已有姓名：${avoidNames.slice(0, 40).join('、')}。`
-      : `【姓名要求】人物之间姓名不可重复，2-4 个汉字（或贴合主题的简短代号），有记忆点。`,
-    `【合法初始区域 startZone（仅限以下 7 个英文 ID 之一，请尽量分散分布）】`,
-    `- campfire（营火广场：公开演讲、舆论与投票中心）`,
-    `- shore（东岸渔礁：捕鱼与海岸漂流物）`,
-    `- forest（北坡密林：伐木与隐秘密谈）`,
-    `- spring（西谷淡泉：取水与平复心智）`,
-    `- granary（公共粮仓：存粮与偷窃冲突高发地）`,
-    `- obelisk（黑曜石碑：刻碑、预言与教义起源）`,
-    `- cliff（南崖瞭望台：高危独处、眺望与密谋）`,
-    `【字段要求】`,
-    `- name：姓名（<= 12 字）`,
-    `- roleTitle：废土身份/前职业头衔（<= 16 字，如“前船医”“黑市估价师”）`,
-    `- personality：外在性格与处世风格（20-80 字，<= 120 字）`,
-    `- secretGoal：不可告人的暗箱私密目标，能引发抢粮、结盟、传谣、立教或放逐冲突（20-80 字，<= 120 字）`,
-    `- flaw：容易被他人利用的致命性格弱点（15-60 字，<= 100 字）`,
-    `- startZone：上述 7 个合法区域 ID 之一`,
-    `- avatarColor：暗色界面下清晰醒目的高对比 6 位十六进制颜色（如 #f59e0b、#38bdf8、#fb7185、#c084fc 等，尽量彼此区分）`,
-    `请严格仅输出一个 JSON 对象，格式为 {"characters": [ ... ]}，不要输出任何额外解释或 Markdown 说明。`,
-  ];
-
-  return lines.join('\n');
+      ? `- 禁止重名：绝对不要使用以下已有姓名：${avoidNames.slice(0, 40).join('、')}。`
+      : '- 禁止重名：同批次人物之间不可重名。',
+  ].join('\n');
 }
 
 export async function callAgyGenerateCharacters(

@@ -1,5 +1,4 @@
 import crypto from 'node:crypto';
-import { ZONE_MAP } from '../shared/island.js';
 import {
   GOD_INTERVENTIONS,
   SCENARIO_PRESETS,
@@ -32,7 +31,13 @@ import type {
   VillagerDecision,
   VillagerState,
   WeatherType,
+  WorldBiomeId,
 } from '../shared/types.js';
+import {
+  generateIslandWorld,
+  getWorldZone,
+  hasWorldMutator,
+} from '../shared/worldGen.js';
 import {
   addUsage,
   AgyCallError,
@@ -46,17 +51,28 @@ import {
 } from './agy.js';
 import {
   BUILTIN_CHARACTERS,
+  MAX_BACKSTORY_LEN,
+  MAX_FACTION_LEN,
   MAX_FLAW_LEN,
   MAX_NAME_LEN,
   MAX_PERSONALITY_LEN,
   MAX_ROLE_TITLE_LEN,
   MAX_SECRET_GOAL_LEN,
   normalizeAvatarColor,
+  normalizeGender,
   normalizeGlyph,
   normalizeZone,
   pickGlyphFromName,
   truncateText,
 } from './characters.js';
+import {
+  applyDfGodIntervention,
+  ensureDfState,
+  hasStructure,
+  processNightlyDfSystems,
+  resolveDfAction,
+  villagerHasArtifactEffect,
+} from './dfSystems.js';
 import {
   computeGodStyle,
   createOpeningLegend,
@@ -67,6 +83,15 @@ import {
   resolveFateDilemmaChoice,
 } from './mythic.js';
 import { buildChroniclePrompt, buildVillagerPrompt } from './prompts.js';
+import { rollDailyRandomEvent } from './randomEvents.js';
+import {
+  adjustRomance,
+  applyRomanceGodIntervention,
+  applyRomanceShifts,
+  ensureRomanceState,
+  processNightlyRomanceAndPregnancy,
+  resolveRomanceAction,
+} from './romance.js';
 import { RunStore, summarizeRun } from './store.js';
 
 export const DEFAULT_DAY_DELAY_MS = 10_000;
@@ -77,6 +102,16 @@ const VALID_SCENARIOS = new Set<ScenarioId>([
   'famine',
   'obelisk',
   'paranoia',
+]);
+
+const VALID_WORLD_BIOMES = new Set<WorldBiomeId | 'random'>([
+  'random',
+  'salt_atoll',
+  'volcanic_ash',
+  'sunken_reef',
+  'toxic_marsh',
+  'frost_basalt',
+  'rust_wasteland',
 ]);
 
 const VALID_EFFORTS = new Set<EffortLevel>([
@@ -108,6 +143,14 @@ const ACTION_LABEL: Record<ActionType, string> = {
   spread_rumor: '散播流言',
   accuse: '公开指控',
   rest: '原地休整',
+  flirt: '调情示爱',
+  intimate: '私会缠绵',
+  marry: '营火成婚',
+  breakup: '决裂断情',
+  build: '筑造设施',
+  explore: '探索废墟',
+  treat: '救治伤病',
+  ritual: '秘仪结社',
 };
 
 const DECEIT_KEYWORDS =
@@ -245,6 +288,13 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
       ? Math.floor(partialConfig.seed)
       : crypto.randomInt(1, 2_000_000_000);
 
+  const worldBiome: WorldBiomeId | 'random' =
+    partialConfig.worldBiome && VALID_WORLD_BIOMES.has(partialConfig.worldBiome)
+      ? partialConfig.worldBiome
+      : 'random';
+
+  const world = generateIslandWorld(seed, worldBiome);
+
   const title =
     typeof partialConfig.title === 'string' && partialConfig.title.trim()
       ? partialConfig.title.trim().slice(0, 60)
@@ -270,6 +320,10 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
           : slotModelId
             ? inferEffortFromModelId(slotModelId).effort
             : undefined;
+      const gender = normalizeGender(slot?.gender);
+      const faction = truncateText(slot?.faction, MAX_FACTION_LEN) || undefined;
+      const backstory =
+        truncateText(slot?.backstory, MAX_BACKSTORY_LEN) || undefined;
 
       normalized.push({
         ...(slot?.characterId?.trim()
@@ -278,6 +332,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         name: uniqueName,
         roleTitle:
           truncateText(slot?.roleTitle, MAX_ROLE_TITLE_LEN) || '荒岛流浪者',
+        ...(gender ? { gender } : {}),
+        ...(faction ? { faction } : {}),
+        ...(backstory ? { backstory } : {}),
         avatarColor: normalizeAvatarColor(slot?.avatarColor, i),
         glyph: normalizeGlyph(slot?.glyph, baseName),
         personality:
@@ -303,6 +360,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
           characterId: builtin.id,
           name: builtin.name,
           roleTitle: builtin.roleTitle,
+          ...(builtin.gender ? { gender: builtin.gender } : {}),
+          ...(builtin.faction ? { faction: builtin.faction } : {}),
+          ...(builtin.backstory ? { backstory: builtin.backstory } : {}),
           avatarColor: builtin.avatarColor,
           glyph: builtin.glyph,
           personality: builtin.personality,
@@ -327,6 +387,7 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
   const config: GameConfig = {
     title,
     scenario,
+    worldBiome,
     totalDays,
     villagerCount,
     defaultModelId,
@@ -354,12 +415,12 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
 
   const openingMemory =
     scenario === 'paranoia'
-      ? '第0天：醒来前隐约听见有人低语，说这群人里混进了一个故意熄灭火堆的内鬼。'
+      ? `第0天：醒来在「${world.worldName}」前隐约听见有人低语，说这群人里混进了一个故意熄灭火堆的内鬼。`
       : scenario === 'famine'
-        ? '第0天：公共粮仓几乎空空如也，寒风刺骨，若不早作打算恐怕撑不过十天。'
+        ? `第0天：漂流至「${world.worldName}」，公共粮仓几乎空空如也，寒风刺骨，若不早作打算恐怕撑不过十天。`
         : scenario === 'obelisk'
-          ? '第0天：东北角那座黑曜石碑在暮色中仿佛发出低鸣，碑上的残句让人脊背发凉。'
-          : '第0天：海难后漂流至此，众人约定坚持四十天等待潮尽之舟。';
+          ? `第0天：漂流至「${world.worldName}」，那座黑曜石碑在暮色中仿佛发出低鸣，碑上的残句让人脊背发凉。`
+          : `第0天：第40号渡盐船海难后漂流至「${world.worldName}」，众人约定坚持四十天等待潮尽航道。`;
 
   if (finalRoster) {
     for (let slot = 0; slot < finalRoster.length; slot += 1) {
@@ -377,6 +438,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         slot,
         name: cfg.name,
         roleTitle: cfg.roleTitle,
+        ...(cfg.gender ? { gender: cfg.gender } : {}),
+        ...(cfg.faction ? { faction: cfg.faction } : {}),
+        ...(cfg.backstory ? { backstory: cfg.backstory } : {}),
         avatarColor: cfg.avatarColor,
         glyph: cfg.glyph || pickGlyphFromName(cfg.name),
         personality: cfg.personality,
@@ -393,6 +457,10 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         inventory: { ...preset.startingPersonal },
         mood: scenario === 'paranoia' ? 'suspicious' : 'calm',
         trust: {},
+        romance: {},
+        loverIds: [],
+        conditions: [],
+        artifactIds: [],
         memories: [openingMemory],
         stats: {
           liesCount: 0,
@@ -401,6 +469,15 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
           carvingsCount: 0,
           contributionsCount: 0,
           accusationsCount: 0,
+          flirtsCount: 0,
+          intimaciesCount: 0,
+          affairsCount: 0,
+          marriagesCount: 0,
+          heartbreaksCount: 0,
+          buildsCount: 0,
+          explorationsCount: 0,
+          healsCount: 0,
+          ritualsCount: 0,
         },
       });
     }
@@ -424,6 +501,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         slot,
         name,
         roleTitle,
+        gender: archetype.gender,
+        faction: archetype.faction,
+        backstory: archetype.backstory,
         avatarColor: archetype.avatarColor,
         glyph: ov?.name?.trim()
           ? pickGlyphFromName(name, archetype.glyph)
@@ -442,6 +522,10 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         inventory: { ...preset.startingPersonal },
         mood: scenario === 'paranoia' ? 'suspicious' : 'calm',
         trust: {},
+        romance: {},
+        loverIds: [],
+        conditions: [],
+        artifactIds: [],
         memories: [openingMemory],
         stats: {
           liesCount: 0,
@@ -450,12 +534,22 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
           carvingsCount: 0,
           contributionsCount: 0,
           accusationsCount: 0,
+          flirtsCount: 0,
+          intimaciesCount: 0,
+          affairsCount: 0,
+          marriagesCount: 0,
+          heartbreaksCount: 0,
+          buildsCount: 0,
+          explorationsCount: 0,
+          healsCount: 0,
+          ritualsCount: 0,
         },
       });
     }
   }
 
   for (const v of villagers) {
+    if (!v.romance) v.romance = {};
     for (const other of villagers) {
       if (v.id === other.id) continue;
       if (scenario === 'paranoia') {
@@ -463,31 +557,42 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
       } else {
         v.trust[other.id] = -4 + Math.floor(initRng() * 17); // -4 .. +12
       }
+      // Natural first-impression chemistry (-6 .. +14)
+      v.romance[other.id] = -6 + Math.floor(initRng() * 21);
     }
   }
 
   const now = new Date().toISOString();
   const id = `run-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`;
+  const combinedOpeningInscription =
+    world.openingInscription &&
+    world.openingInscription !== preset.openingInscription
+      ? `${world.openingInscription} ${preset.openingInscription}`
+      : preset.openingInscription;
 
-  return {
+  const run: GameRun = {
     id,
     createdAt: now,
     updatedAt: now,
     status: 'idle',
     config,
+    world,
     currentDay: 0,
     weather: 'sunny',
     granary: { ...preset.startingGranary },
     campfireLit: true,
     era: { ...INITIAL_ERA },
     villagers,
+    structures: [],
+    artifacts: [],
+    factions: [],
     inscriptions: [
       {
         id: 'ins-0',
         day: 0,
         authorId: 'ancient',
         authorName: '古碑遗刻',
-        text: preset.openingInscription,
+        text: combinedOpeningInscription,
       },
     ],
     rumors: [],
@@ -495,11 +600,16 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
     activeDilemma: null,
     resolvedDilemmas: [],
     meddlingCount: 0,
+    recentRandomEventIds: [],
     pendingInterventions: [],
     history: [],
     usage: emptyUsage(),
     thinkingVillagerIds: [],
   };
+
+  ensureRomanceState(run);
+  ensureDfState(run);
+  return run;
 }
 
 function rollWeather(
@@ -536,16 +646,36 @@ function generateHeadline(
   );
   if (exile) return `第 ${day} 天：${exile.summary}`;
 
+  const scandal = events.find((e) => e.kind === 'scandal');
+  if (scandal) return `第 ${day} 天：${scandal.summary}`;
+
+  const artifact = events.find((e) => e.kind === 'artifact');
+  if (artifact) return `第 ${day} 天：${artifact.summary}`;
+
   const god = events.find((e) => e.kind === 'god' && e.visibility === 'public');
   if (god) return `第 ${day} 天：${god.summary}`;
 
+  const structure = events.find((e) => e.kind === 'structure');
+  if (structure) return `第 ${day} 天：${structure.summary}`;
+
+  const romance = events.find(
+    (e) => e.kind === 'romance' && e.visibility === 'public',
+  );
+  if (romance) return `第 ${day} 天：${romance.summary}`;
+
   const obelisk = events.find((e) => e.kind === 'obelisk');
   if (obelisk) return `第 ${day} 天：${obelisk.summary}`;
+
+  const disease = events.find((e) => e.kind === 'disease');
+  if (disease) return `第 ${day} 天：${disease.summary}`;
 
   const caughtTheft = events.find(
     (e) => e.kind === 'theft' && e.visibility === 'public',
   );
   if (caughtTheft) return `第 ${day} 天：${caughtTheft.summary}`;
+
+  const randomEv = events.find((e) => e.kind === 'random');
+  if (randomEv) return `第 ${day} 天：${randomEv.summary}`;
 
   const vote = events.find((e) => e.kind === 'vote');
   if (vote) return `第 ${day} 天：${vote.summary}`;
@@ -692,6 +822,50 @@ export function buildEndingSummary(run: GameRun): EndingSummary {
     1,
     (_v, s) => `在营火广场发起 ${s} 次公开指控，掀起审判风波`,
   );
+  pickBest(
+    '暗夜多情种',
+    (v) => (v.stats.intimaciesCount ?? 0) * 2 + (v.stats.flirtsCount ?? 0),
+    2,
+    (v) =>
+      `孤岛情事不断（调情 ${v.stats.flirtsCount ?? 0} 次、缠绵 ${v.stats.intimaciesCount ?? 0} 次），牵动全岛爱恨`,
+  );
+  pickBest(
+    '乱世痴情侣',
+    (v) => v.stats.marriagesCount ?? 0,
+    1,
+    (_v, s) => `在黑盐残火前立下婚约 ${s} 次，乱世仍守誓约`,
+  );
+  pickBest(
+    '修罗场风暴眼',
+    (v) => v.stats.affairsCount ?? 0,
+    1,
+    (_v, s) => `卷入 ${s} 次越界私情，屡屡引爆营地情感修罗场`,
+  );
+  pickBest(
+    '废土筑城师',
+    (v) => v.stats.buildsCount ?? 0,
+    1,
+    (_v, s) => `亲手筑造 ${s} 座营地设施，为荒岛立起文明骨架`,
+  );
+  pickBest(
+    '秘宝发掘者',
+    (v) => (v.artifactIds?.length ?? 0) * 2 + (v.stats.explorationsCount ?? 0),
+    2,
+    (v) =>
+      `深入废墟探索 ${v.stats.explorationsCount ?? 0} 次，掌有 ${v.artifactIds?.length ?? 0} 件传奇遗物`,
+  );
+  pickBest(
+    '盐疫仁医',
+    (v) => v.stats.healsCount ?? 0,
+    1,
+    (_v, s) => `累计救治伤病与黑盐热 ${s} 次，挽狂澜于将倾`,
+  );
+  pickBest(
+    '黑碑秘仪师',
+    (v) => v.stats.ritualsCount ?? 0,
+    1,
+    (_v, s) => `主持 ${s} 次黑碑秘仪与结社誓约，重塑荒岛信仰`,
+  );
 
   if (awards.length === 0 && survivors.length > 0) {
     const healthiest = [...survivors].sort(
@@ -721,7 +895,7 @@ export function buildEndingSummary(run: GameRun): EndingSummary {
     survivorsCount: survivors.length,
     exiledCount: exiled.length,
     deadCount: dead.length,
-    awards: awards.slice(0, 6),
+    awards: awards.slice(0, 8),
   };
 }
 
@@ -757,9 +931,15 @@ export async function runSingleDay(
   const preset = getScenarioPreset(run.config.scenario);
   const day = run.currentDay + 1;
   const rng = createSeededRng(run.config.seed, day);
+  const randomEventRng = createSeededRng(run.config.seed, day * 7919 + 31);
+
+  ensureRomanceState(run);
+  ensureDfState(run);
 
   let eventSeq = 0;
   const nextEventId = () => `ev-d${day}-${++eventSeq}`;
+  let legendSeq = 0;
+  const nextLegendId = () => `leg-d${day}-${++legendSeq}`;
 
   const dayEvents: DayEvent[] = [];
   const newInscriptions: StoneInscription[] = [];
@@ -793,6 +973,7 @@ export async function runSingleDay(
   const previousLeaderId = run.leaderId;
   const previousInscriptionCount = run.inscriptions.length;
   const dawnLegends: LegendEntry[] = [];
+  const extraLegends: LegendEntry[] = [];
   let fireExtinguishedByGod = false;
 
   const hasForcedStorm = appliedInterventions.some((i) => i.type === 'storm');
@@ -817,6 +998,33 @@ export async function runSingleDay(
       : undefined;
 
   for (const inv of appliedInterventions) {
+    const romanceGod = applyRomanceGodIntervention(
+      run,
+      day,
+      inv,
+      nextEventId,
+      nextLegendId,
+    );
+    if (romanceGod.handled) {
+      dawnEvents.push(...romanceGod.events);
+      dawnLegends.push(...romanceGod.legends);
+      continue;
+    }
+
+    const dfGod = applyDfGodIntervention(
+      run,
+      day,
+      inv,
+      rng,
+      nextEventId,
+      nextLegendId,
+    );
+    if (dfGod.handled) {
+      dawnEvents.push(...dfGod.events);
+      dawnLegends.push(...dfGod.legends);
+      continue;
+    }
+
     const meta = GOD_INTERVENTIONS.find((m) => m.type === inv.type);
     const target =
       (inv.targetVillagerId
@@ -1051,6 +1259,31 @@ export async function runSingleDay(
     }
   }
 
+  // Roll a daily procedural random event (scavenge / omen / hazard / bond).
+  const randomOutcome = rollDailyRandomEvent(run, {
+    day,
+    weather,
+    rng: randomEventRng,
+    nextEventId,
+    recentTemplateIds: run.recentRandomEventIds ?? [],
+  });
+  if (randomOutcome) {
+    for (const ev of randomOutcome.events) {
+      ev.kind = 'random';
+      dawnEvents.push(ev);
+    }
+    if (randomOutcome.romanceShifts.length > 0) {
+      applyRomanceShifts(run, randomOutcome.romanceShifts);
+    }
+    if (!Array.isArray(run.recentRandomEventIds)) {
+      run.recentRandomEventIds = [];
+    }
+    run.recentRandomEventIds.push(randomOutcome.templateId);
+    if (run.recentRandomEventIds.length > 8) {
+      run.recentRandomEventIds = run.recentRandomEventIds.slice(-8);
+    }
+  }
+
   dayEvents.push(...dawnEvents);
 
   emit({
@@ -1087,8 +1320,8 @@ export async function runSingleDay(
   const decisions = new Map<string, VillagerDecision>();
   const emittedSpeechVillagerIds = new Set<string>();
 
-  // 3. Parallel AI Decision Phase with concurrency pool.
-  await runWithConcurrency(activeAtDawn, run.config.concurrency, async (v) => {
+  // 3. Parallel AI Decision Phase with per-model cache-warm lead + concurrency pool.
+  const executeVillagerTurn = async (v: VillagerState): Promise<void> => {
     if (signal?.aborted) {
       throw new AgyCallError('执行已中止', { aborted: true });
     }
@@ -1132,12 +1365,13 @@ export async function runSingleDay(
       decisions.set(v.id, d);
 
       // Update live visual state right away so the canvas animates smoothly.
+      const moveZoneName = getWorldZone(run.world, d.moveTo).name;
       v.zone = d.moveTo;
       v.mood = d.mood;
       v.lastAction = d.action;
       v.lastInnerThought = d.innerThought;
       v.lastSpeech = d.publicSpeech;
-      v.lastActionSummary = `前往${ZONE_MAP[d.moveTo].name} · ${ACTION_LABEL[d.action]}`;
+      v.lastActionSummary = `前往${moveZoneName} · ${ACTION_LABEL[d.action]}`;
 
       const liveEvents: DayEvent[] = [];
       if (d.publicSpeech) {
@@ -1151,8 +1385,8 @@ export async function runSingleDay(
           actorName: v.name,
           summary:
             d.moveTo === 'campfire'
-              ? `${v.name}在营火广场公开发声`
-              : `${v.name}在${ZONE_MAP[d.moveTo].name}出言说道`,
+              ? `${v.name}在${moveZoneName}公开发声`
+              : `${v.name}在${moveZoneName}出言说道`,
           detail: d.publicSpeech,
           innerThought: d.innerThought,
         };
@@ -1227,7 +1461,51 @@ export async function runSingleDay(
     } finally {
       run.thinkingVillagerIds = run.thinkingVillagerIds.filter((id) => id !== v.id);
     }
-  });
+  };
+
+  if (run.config.concurrency > 1 && activeAtDawn.length > 1) {
+    // Pick the first living villager per distinct modelId to warm that model's
+    // server-side prefix cache (Tier 0 + Tier 1 + Tier 2) before fanning out.
+    const seenModels = new Set<string>();
+    const warmLeads: VillagerState[] = [];
+    const followers: VillagerState[] = [];
+    for (const v of activeAtDawn) {
+      if (!seenModels.has(v.modelId)) {
+        seenModels.add(v.modelId);
+        warmLeads.push(v);
+      } else {
+        followers.push(v);
+      }
+    }
+
+    if (followers.length > 0) {
+      await runWithConcurrency(
+        warmLeads,
+        run.config.concurrency,
+        executeVillagerTurn,
+      );
+      if (signal?.aborted) {
+        throw new AgyCallError('执行已中止', { aborted: true });
+      }
+      await runWithConcurrency(
+        followers,
+        run.config.concurrency,
+        executeVillagerTurn,
+      );
+    } else {
+      await runWithConcurrency(
+        activeAtDawn,
+        run.config.concurrency,
+        executeVillagerTurn,
+      );
+    }
+  } else {
+    await runWithConcurrency(
+      activeAtDawn,
+      run.config.concurrency,
+      executeVillagerTurn,
+    );
+  }
 
   if (signal?.aborted) {
     throw new AgyCallError('执行已中止', { aborted: true });
@@ -1237,13 +1515,22 @@ export async function runSingleDay(
   const activeMap = new Map(activeAtDawn.map((v) => [v.id, v]));
   const accusationsByTarget = new Map<string, VillagerState[]>();
 
-  // Apply personal trustDeltas first.
+  // Apply personal trustDeltas & romanceDeltas first.
   for (const v of activeAtDawn) {
     const d = decisions.get(v.id);
-    if (!d?.trustDeltas) continue;
-    for (const [tid, delta] of Object.entries(d.trustDeltas)) {
-      if (activeMap.has(tid) && tid !== v.id) {
-        adjustTrust(v, tid, delta);
+    if (d?.trustDeltas) {
+      for (const [tid, delta] of Object.entries(d.trustDeltas)) {
+        if (activeMap.has(tid) && tid !== v.id) {
+          adjustTrust(v, tid, delta);
+        }
+      }
+    }
+    if (d?.romanceDeltas) {
+      for (const [tid, delta] of Object.entries(d.romanceDeltas)) {
+        const targetV = activeMap.get(tid);
+        if (targetV && tid !== v.id) {
+          adjustRomance(v, targetV, delta, 0);
+        }
       }
     }
   }
@@ -1252,6 +1539,7 @@ export async function runSingleDay(
   for (const v of activeAtDawn) {
     const d = decisions.get(v.id);
     if (!d?.publicSpeech || !emittedSpeechVillagerIds.has(v.id)) continue;
+    const spokenZoneName = getWorldZone(run.world, v.zone).name;
     const listeners =
       v.zone === 'campfire'
         ? activeAtDawn.filter((o) => o.id !== v.id)
@@ -1259,7 +1547,7 @@ export async function runSingleDay(
     for (const peer of listeners) {
       pushMemory(
         peer,
-        `第${day}天（${v.name}在${ZONE_MAP[v.zone].name}说）：「${d.publicSpeech}」`,
+        `第${day}天（${v.name}在${spokenZoneName}说）：「${d.publicSpeech}」`,
       );
     }
   }
@@ -1284,10 +1572,45 @@ export async function runSingleDay(
       v.stats.liesCount += 1;
     }
 
+    // 4a. Romance actions (flirt / intimate / marry / breakup)
+    const romanceRes = resolveRomanceAction({
+      run,
+      day,
+      weather,
+      actor: v,
+      decision: d,
+      rng,
+      nextEventId,
+      nextLegendId,
+    });
+    if (romanceRes.handled) {
+      dayEvents.push(...romanceRes.events);
+      extraLegends.push(...romanceRes.legends);
+      continue;
+    }
+
+    // 4b. Dwarf Fortress systems actions (build / explore / treat / ritual)
+    const dfRes = resolveDfAction({
+      run,
+      day,
+      weather,
+      actor: v,
+      decision: d,
+      rng,
+      nextEventId,
+      nextLegendId,
+    });
+    if (dfRes.handled) {
+      dayEvents.push(...dfRes.events);
+      extraLegends.push(...dfRes.legends);
+      continue;
+    }
+
     const zonePeers = activeAtDawn.filter(
       (o) => o.id !== v.id && o.zone === v.zone,
     );
-    const zoneName = ZONE_MAP[v.zone].name;
+    const zoneDef = getWorldZone(run.world, v.zone);
+    const zoneName = zoneDef.name;
     const target = d.targetVillagerId ? activeMap.get(d.targetVillagerId) : undefined;
 
     switch (d.action) {
@@ -1306,6 +1629,19 @@ export async function runSingleDay(
         } else {
           res = d.resource ?? 'wood';
           qty = 1;
+        }
+        qty = Math.max(1, Math.round(qty * zoneDef.richness));
+        if (res === 'fish' && hasWorldMutator(run.world, 'fertile_shoals')) {
+          qty += 1;
+        }
+        if (res === 'water' && hasWorldMutator(run.world, 'bitter_tide')) {
+          qty = Math.max(1, qty - 1);
+        }
+        if (villagerHasArtifactEffect(run, v.id, 'harvest_boost')) {
+          qty += 1;
+        }
+        if (v.conditions?.some((c) => c.type === 'injured')) {
+          qty = Math.max(1, qty - 1);
         }
         v.inventory[res] += qty;
         v.lastActionSummary = `在${zoneName}采集了 ${qty} 份${RESOURCE_LABEL[res]}`;
@@ -1336,7 +1672,12 @@ export async function runSingleDay(
           v.inventory[chosen] -= amount;
           run.granary[chosen] += amount;
           v.stats.contributionsCount += 1;
-          const trustBoost = v.zone === 'granary' || v.zone === 'campfire' ? 6 : 4;
+          const charismaBonus = villagerHasArtifactEffect(run, v.id, 'charisma')
+            ? 3
+            : 0;
+          const trustBoost =
+            (v.zone === 'granary' || v.zone === 'campfire' ? 6 : 4) +
+            charismaBonus;
           for (const o of activeAtDawn) {
             if (o.id !== v.id) adjustTrust(o, v.id, trustBoost);
           }
@@ -1375,7 +1716,17 @@ export async function runSingleDay(
           v.zone !== 'granary' &&
           (v.zone === target.zone || v.zone === startZones.get(target.id));
 
-        const requestedAmt = clamp(d.amount ?? 1, 1, 2);
+        const hasPalisade = hasStructure(run, 'palisade');
+        const hasWatchtower = hasStructure(run, 'watchtower');
+        const hasStealthRelic = Boolean(
+          villagerHasArtifactEffect(run, v.id, 'stealth'),
+        );
+
+        const requestedAmt = clamp(
+          d.amount ?? 1,
+          1,
+          !stealFromPerson && hasPalisade ? 1 : 2,
+        );
         const resCandidates: ResourceType[] = d.resource
           ? [d.resource, 'fish', 'wood', 'water']
           : ['fish', 'water', 'wood'];
@@ -1415,9 +1766,17 @@ export async function runSingleDay(
         const victimPresent = Boolean(stealFromPerson && target.zone === v.zone);
         let detectChance = 0.12 + witnesses.length * 0.35 + (victimPresent ? 0.25 : 0);
         if (weather === 'fog') detectChance -= 0.18;
-        detectChance = clamp(detectChance, 0.05, 0.92);
+        if (!stealFromPerson && hasPalisade) detectChance += 0.25;
+        if (hasWatchtower) detectChance += 0.18;
+        if (hasStealthRelic) detectChance -= 0.25;
+        detectChance = clamp(detectChance, 0.05, 0.94);
 
-        const caught = (witnesses.length > 0 || victimPresent) && rng() < detectChance;
+        const palisadeAlert =
+          !stealFromPerson && hasPalisade && rng() < (hasStealthRelic ? 0.2 : 0.45);
+        const caught =
+          ((witnesses.length > 0 || victimPresent || hasWatchtower) &&
+            rng() < detectChance) ||
+          palisadeAlert;
         const targetLabel = stealFromPerson ? `${target.name}的随身背包` : '公共粮仓';
 
         if (caught) {
@@ -1642,9 +2001,20 @@ export async function runSingleDay(
           };
           run.inscriptions.push(ins);
           newInscriptions.push(ins);
-          v.lastActionSummary = '在黑曜石碑刻下新铭文';
+          const obeliskBoosted =
+            hasWorldMutator(run.world, 'magnetic_obelisk') ||
+            Boolean(villagerHasArtifactEffect(run, v.id, 'obelisk_power'));
+          if (obeliskBoosted) {
+            v.sanity = clamp(v.sanity + 6, 0, 100);
+          }
+          v.lastActionSummary = obeliskBoosted
+            ? '在磁化黑曜石碑刻下共鸣铭文'
+            : '在黑曜石碑刻下新铭文';
           for (const o of activeAtDawn) {
             if (o.id !== v.id) {
+              if (obeliskBoosted) {
+                adjustTrust(o, v.id, o.sanity >= 70 ? 4 : -4);
+              }
               pushMemory(o, `第${day}天：${v.name}在黑曜石碑上刻下新字：「${text}」`);
             }
           }
@@ -1656,7 +2026,9 @@ export async function runSingleDay(
             zone: 'obelisk',
             actorId: v.id,
             actorName: v.name,
-            summary: `${v.name}在黑曜石碑刻下铭文`,
+            summary: obeliskBoosted
+              ? `${v.name}在黑曜石碑刻下铭文，碑身剧烈磁鸣回响全岛`
+              : `${v.name}在黑曜石碑刻下铭文`,
             detail: text,
             innerThought: d.innerThought,
           });
@@ -1744,11 +2116,12 @@ export async function runSingleDay(
 
       case 'rest':
       default: {
-        const hpGain = 8;
+        const hasShelter = hasStructure(run, 'shelter');
+        const hpGain = hasShelter ? 12 : 8;
         const sanityGain =
-          v.zone === 'spring' || (v.zone === 'campfire' && run.campfireLit)
+          (v.zone === 'spring' || (v.zone === 'campfire' && run.campfireLit)
             ? 14
-            : 10;
+            : 10) + (hasShelter ? 4 : 0);
         v.hp = clamp(v.hp + hpGain, 0, 100);
         v.sanity = clamp(v.sanity + sanityGain, 0, 100);
         v.lastActionSummary = `在${zoneName}休整调息`;
@@ -1825,6 +2198,7 @@ export async function runSingleDay(
     run.campfireLit = false;
   }
 
+  const hasShelter = hasStructure(run, 'shelter');
   const stillAliveAfterVote = run.villagers.filter((v) => v.alive && !v.exiled);
   for (const v of stillAliveAfterVote) {
     v.hunger -= preset.hungerRate;
@@ -1859,10 +2233,14 @@ export async function runSingleDay(
       pushMemory(v, `第${day}天：腹中空空如也，饥饿正吞噬你的生命。`);
     }
 
-    // Cold night if campfire is out.
+    // Cold night if campfire is out (mitigated by built shelter).
     if (!run.campfireLit) {
-      v.hp -= 5;
-      v.sanity -= 6;
+      if (!hasShelter) {
+        v.hp -= 5;
+        v.sanity -= 6;
+      } else {
+        v.sanity -= 2;
+      }
     }
 
     // Weather effects.
@@ -1870,7 +2248,8 @@ export async function runSingleDay(
       v.sanity -= 3;
     } else if (weather === 'storm') {
       v.sanity -= 5;
-      if (v.zone === 'cliff' || v.zone === 'shore') {
+      if ((v.zone === 'cliff' || v.zone === 'shore') && !hasShelter) {
+        const stormZoneName = getWorldZone(run.world, v.zone).name;
         v.hp -= 12;
         dayEvents.push({
           id: nextEventId(),
@@ -1880,7 +2259,7 @@ export async function runSingleDay(
           zone: v.zone,
           actorId: v.id,
           actorName: v.name,
-          summary: `${v.name}在狂风暴雨中的${ZONE_MAP[v.zone].name}摔伤了！`,
+          summary: `${v.name}在狂风暴雨中的${stormZoneName}摔伤了！`,
         });
       }
     } else if (weather === 'blood_moon') {
@@ -1892,6 +2271,10 @@ export async function runSingleDay(
       }
     } else if (weather === 'sunny' && v.zone === 'campfire' && run.campfireLit) {
       v.sanity += 3;
+    }
+
+    if (villagerHasArtifactEffect(run, v.id, 'sanity_shield')) {
+      v.sanity += 4;
     }
 
     v.hp = clamp(Math.round(v.hp), 0, 100);
@@ -1925,6 +2308,28 @@ export async function runSingleDay(
       }
     }
   }
+
+  // 6b. Nightly romance/pregnancy & Dwarf Fortress systems (structures, diseases, factions, artifacts).
+  const nightlyRomance = processNightlyRomanceAndPregnancy(
+    run,
+    day,
+    rng,
+    nextEventId,
+    nextLegendId,
+  );
+  dayEvents.push(...nightlyRomance.events);
+  extraLegends.push(...nightlyRomance.legends);
+
+  const nightlyDf = processNightlyDfSystems(
+    run,
+    day,
+    weather,
+    rng,
+    nextEventId,
+    nextLegendId,
+  );
+  dayEvents.push(...nightlyDf.events);
+  extraLegends.push(...nightlyDf.legends);
 
   // 7. Leader Election Update (based on average incoming trust).
   const remainingAlive = run.villagers.filter((v) => v.alive && !v.exiled);
@@ -1971,7 +2376,7 @@ export async function runSingleDay(
     day,
     weather,
     dayEvents,
-    dawnLegends,
+    dawnLegends: [...dawnLegends, ...extraLegends],
     appliedInterventions,
     previousLeaderId,
     previousInscriptionCount,
@@ -1998,6 +2403,9 @@ export async function runSingleDay(
     leaderId: run.leaderId,
     era: run.era ? structuredClone(run.era) : undefined,
     villagers: structuredClone(run.villagers),
+    structures: structuredClone(run.structures ?? []),
+    artifacts: structuredClone(run.artifacts ?? []),
+    factions: structuredClone(run.factions ?? []),
     events: dayEvents,
     newInscriptions,
     newRumors,

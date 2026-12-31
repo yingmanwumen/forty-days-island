@@ -1,14 +1,6 @@
-import type { WeatherType, ZoneId } from './types.js';
+import type { TerrainTile, WeatherType, ZoneId } from './types.js';
 
-export type TerrainTile =
-  | 'ocean'
-  | 'shallow'
-  | 'beach'
-  | 'grass'
-  | 'forest'
-  | 'rock'
-  | 'clearing'
-  | 'spring';
+export type { TerrainTile } from './types.js';
 
 export interface IslandZoneDef {
   id: ZoneId;

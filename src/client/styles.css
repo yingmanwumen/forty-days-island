@@ -118,7 +118,8 @@ p {
 .roster-strip,
 .lobby-archive,
 .ending-scroll-body,
-.vault-grid {
+.vault-grid,
+.world-history-list {
   scrollbar-color: var(--scrollbar-thumb) var(--scrollbar-track);
   scrollbar-width: thin;
 }
@@ -129,7 +130,8 @@ p {
   .roster-strip,
   .lobby-archive,
   .ending-scroll-body,
-  .vault-grid {
+  .vault-grid,
+  .world-history-list {
     scrollbar-width: auto;
   }
   .inspector-scroll::-webkit-scrollbar,
@@ -137,7 +139,8 @@ p {
   .roster-strip::-webkit-scrollbar,
   .lobby-archive::-webkit-scrollbar,
   .ending-scroll-body::-webkit-scrollbar,
-  .vault-grid::-webkit-scrollbar {
+  .vault-grid::-webkit-scrollbar,
+  .world-history-list::-webkit-scrollbar {
     width: 8px;
     height: 8px;
   }
@@ -146,7 +149,8 @@ p {
   .roster-strip::-webkit-scrollbar-thumb,
   .lobby-archive::-webkit-scrollbar-thumb,
   .ending-scroll-body::-webkit-scrollbar-thumb,
-  .vault-grid::-webkit-scrollbar-thumb {
+  .vault-grid::-webkit-scrollbar-thumb,
+  .world-history-list::-webkit-scrollbar-thumb {
     background: var(--scrollbar-thumb);
     border-radius: 2px;
   }
@@ -155,7 +159,8 @@ p {
   .roster-strip::-webkit-scrollbar-track,
   .lobby-archive::-webkit-scrollbar-track,
   .ending-scroll-body::-webkit-scrollbar-track,
-  .vault-grid::-webkit-scrollbar-track {
+  .vault-grid::-webkit-scrollbar-track,
+  .world-history-list::-webkit-scrollbar-track {
     background: var(--scrollbar-track);
   }
 }
@@ -4387,10 +4392,638 @@ p {
 }
 
 /* =========================================================
+   WORLD LORE DOSSIER, DF WORLD FORGE & THEATER WORLD STRIP
+   ========================================================= */
+.lore-briefing-panel {
+  padding: 13px 15px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  border-left: 3px solid var(--accent-ochre);
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+}
+
+.lore-briefing-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.lore-era-tag {
+  font-size: 0.76rem;
+  color: var(--ink-muted);
+}
+
+.lore-briefing-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 10px;
+}
+
+.lore-card {
+  padding: 10px 11px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+}
+
+.lore-card-code {
+  font-size: 0.7rem;
+  font-weight: 700;
+  letter-spacing: 0.06em;
+  color: var(--accent-ochre);
+}
+
+.lore-card-title {
+  font-family: var(--font-serif);
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+}
+
+.lore-card-body {
+  font-size: 0.77rem;
+  color: var(--ink-secondary);
+  line-height: 1.48;
+}
+
+/* Dwarf Fortress World Forge */
+.world-forge-panel {
+  padding: 14px 15px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+  border-top: 2px solid var(--accent-olive);
+  display: flex;
+  flex-direction: column;
+  gap: 11px;
+}
+
+.world-forge-head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.world-forge-name-pill {
+  padding: 1px 8px;
+  border-radius: 2px;
+  background: var(--accent-olive-soft);
+  border: 1px solid rgba(126, 163, 82, 0.45);
+  color: #b4dc86;
+  font-size: 0.76rem;
+  font-weight: 700;
+}
+
+.world-seed-controls {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.seed-input-wrap {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  font-size: var(--text-sm);
+  color: var(--ink-secondary);
+}
+
+.seed-input {
+  width: 106px;
+  padding: 5px 8px;
+  font-size: var(--text-sm);
+}
+
+.biome-picker-row {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(122px, 1fr));
+  gap: 7px;
+}
+
+.biome-chip {
+  text-align: left;
+  padding: 7px 9px;
+  border-radius: 3px;
+  border: 1px solid var(--line-subtle);
+  background: var(--bg-surface);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  transition: border-color 140ms var(--ease-out), background-color 140ms var(--ease-out);
+}
+
+.biome-chip:hover {
+  border-color: var(--line-strong);
+  background: #1b1d16;
+}
+
+.biome-chip.active {
+  border-color: rgba(126, 163, 82, 0.75);
+  background: rgba(126, 163, 82, 0.13);
+}
+
+.biome-chip-top {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  font-size: 0.78rem;
+  color: var(--ink-primary);
+}
+
+.biome-swatch {
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  flex: none;
+}
+
+.biome-chip-sub {
+  font-size: 0.7rem;
+  color: var(--ink-muted);
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.world-forge-body {
+  display: grid;
+  grid-template-columns: minmax(0, 1.05fr) minmax(0, 1fr);
+  gap: 12px;
+  align-items: start;
+}
+
+.world-forge-map-col {
+  min-width: 0;
+}
+
+.world-forge-info-col {
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 9px;
+}
+
+.world-title-banner {
+  padding: 9px 11px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.world-title-main {
+  display: flex;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.world-title-main strong {
+  font-family: var(--font-serif);
+  font-size: var(--text-body);
+  color: var(--ink-primary);
+}
+
+.world-epithet {
+  font-size: 0.76rem;
+  color: var(--accent-ochre);
+}
+
+.world-title-badges {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+  font-size: 0.72rem;
+}
+
+.world-biome-tag {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: var(--accent-olive-soft);
+  color: #b4dc86;
+  font-weight: 600;
+}
+
+.world-climate-tag {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: rgba(236, 225, 201, 0.07);
+  color: var(--ink-secondary);
+}
+
+.world-artifact-hint {
+  color: #f3c864;
+  font-weight: 600;
+}
+
+.world-zone-card {
+  padding: 8px 10px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.world-zone-top {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.world-zone-sym {
+  width: 22px;
+  height: 22px;
+  border-radius: 50%;
+  border: 1.5px solid;
+  display: grid;
+  place-items: center;
+  font-family: var(--font-serif);
+  font-size: 0.74rem;
+  font-weight: 700;
+  flex: none;
+}
+
+.world-zone-top strong {
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+}
+
+.world-zone-metrics {
+  margin-left: auto;
+  font-size: 0.72rem;
+  color: var(--ink-muted);
+}
+
+.world-zone-history {
+  font-size: 0.76rem;
+  color: var(--ink-secondary);
+  line-height: 1.45;
+}
+
+.world-mutator-list {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+}
+
+.world-mutator-chip {
+  padding: 6px 9px;
+  border-radius: 3px;
+  background: rgba(167, 107, 247, 0.09);
+  border: 1px solid rgba(167, 107, 247, 0.32);
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.world-mutator-chip strong {
+  font-size: 0.76rem;
+  color: #dbc0ff;
+}
+
+.world-mutator-chip span {
+  font-size: 0.73rem;
+  color: var(--ink-secondary);
+  line-height: 1.38;
+}
+
+.world-history-box {
+  padding: 8px 10px;
+  border-radius: 3px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+}
+
+.world-history-label {
+  font-size: 0.74rem;
+  font-weight: 700;
+  color: var(--accent-ochre);
+  letter-spacing: 0.04em;
+}
+
+.world-history-list {
+  list-style: none;
+  margin: 0;
+  padding: 0 4px 0 0;
+  max-height: 156px;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 7px;
+}
+
+.world-history-item {
+  padding-left: 8px;
+  border-left: 2px solid var(--line-strong);
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.world-history-item.tone-cataclysm {
+  border-left-color: var(--accent-crimson);
+}
+
+.world-history-item.tone-wreck {
+  border-left-color: var(--accent-rust);
+}
+
+.world-history-item.tone-cult,
+.world-history-item.tone-omen {
+  border-left-color: var(--accent-violet);
+}
+
+.wh-year {
+  font-size: 0.69rem;
+  color: var(--accent-ochre);
+  font-weight: 700;
+}
+
+.wh-title {
+  font-size: 0.77rem;
+  color: var(--ink-primary);
+}
+
+.wh-summary {
+  font-size: 0.73rem;
+  color: var(--ink-muted);
+  line-height: 1.4;
+}
+
+/* Archive world tags */
+.archive-world-row {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  flex-wrap: wrap;
+}
+
+.archive-world-badge {
+  font-size: 0.74rem;
+  color: #b4dc86;
+  font-weight: 600;
+}
+
+.archive-biome-badge {
+  padding: 0 6px;
+  border-radius: 2px;
+  background: rgba(126, 163, 82, 0.14);
+  border: 1px solid rgba(126, 163, 82, 0.36);
+  color: #a8d078;
+  font-size: 0.7rem;
+}
+
+/* SquadBuilder Gender / Faction / Backstory */
+.gender-pip {
+  display: inline-grid;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  padding: 0 3px;
+  border-radius: 2px;
+  font-size: 0.7rem;
+  font-weight: 700;
+  line-height: 1;
+}
+
+.gender-pip.gender-m {
+  background: rgba(96, 165, 250, 0.16);
+  color: #93c5fd;
+}
+
+.gender-pip.gender-f {
+  background: rgba(251, 113, 133, 0.18);
+  color: #fda4af;
+}
+
+.gender-pip.gender-nb {
+  background: rgba(192, 132, 252, 0.18);
+  color: #d8b4fe;
+}
+
+.squad-faction-tag {
+  padding: 0 5px;
+  border-radius: 2px;
+  background: rgba(214, 161, 39, 0.12);
+  border: 1px solid rgba(214, 161, 39, 0.34);
+  color: #e6c367;
+  font-size: 0.7rem;
+  font-weight: 600;
+}
+
+.squad-blurb-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.blurb-key.lore {
+  background: rgba(126, 163, 82, 0.16);
+  color: #a6ce78;
+}
+
+.ai-forge-lore-note {
+  font-size: 0.74rem;
+  color: var(--ink-muted);
+}
+
+.squad-editor-grid-4,
+.vault-form-row-4 {
+  display: grid;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  gap: 8px;
+}
+
+.faction-chips-bar {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 5px;
+}
+
+.vault-name-pair {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  min-width: 0;
+}
+
+.vault-card-lore {
+  font-size: 0.74rem;
+  color: var(--ink-secondary);
+  line-height: 1.38;
+  display: -webkit-box;
+  -webkit-line-clamp: 1;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+}
+
+/* GodHandPanel Desire Category Highlight */
+.intervention-row.cat-desire {
+  background: linear-gradient(
+    135deg,
+    rgba(244, 63, 94, 0.11) 0%,
+    var(--bg-inset) 65%
+  );
+  border-color: rgba(251, 113, 133, 0.38);
+}
+
+.intervention-row.cat-desire .cmd-code {
+  background: rgba(244, 63, 94, 0.22);
+  color: #fda4af;
+}
+
+.intervention-row.cat-desire .btn-accent-outline {
+  border-color: rgba(251, 113, 133, 0.62);
+  background: rgba(244, 63, 94, 0.18);
+  color: #fecdd3;
+}
+
+.intervention-row.cat-desire .btn-accent-outline:hover:not(:disabled) {
+  background: rgba(244, 63, 94, 0.3);
+  border-color: #fb7185;
+}
+
+/* Theater World Strip Toolbar above IslandCanvas */
+.theater-world-strip {
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  flex-wrap: wrap;
+  padding: 6px 12px;
+  background: var(--bg-inset);
+  border-bottom: 1px solid var(--line-subtle);
+}
+
+.world-strip-left,
+.world-strip-right {
+  display: flex;
+  align-items: center;
+  gap: 7px;
+  flex-wrap: wrap;
+}
+
+.world-strip-name {
+  font-family: var(--font-serif);
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+}
+
+.world-strip-biome {
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--accent-olive-soft);
+  border: 1px solid rgba(126, 163, 82, 0.42);
+  color: #b1d982;
+  font-size: 0.74rem;
+  font-weight: 600;
+}
+
+.world-strip-mutators {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  flex-wrap: wrap;
+}
+
+.world-strip-mutator {
+  padding: 1px 6px;
+  border-radius: 2px;
+  background: rgba(167, 107, 247, 0.14);
+  border: 1px solid rgba(167, 107, 247, 0.38);
+  color: #ddc3ff;
+  font-size: 0.72rem;
+  cursor: help;
+}
+
+.world-stat-pill {
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--bg-surface);
+  border: 1px solid var(--line-subtle);
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+}
+
+.world-stat-pill.rose {
+  border-color: rgba(251, 113, 133, 0.38);
+  color: #fda4af;
+}
+
+.btn-romance-layer {
+  padding: 2px 9px;
+  border-radius: 2px;
+  border: 1px solid var(--line-strong);
+  background: var(--bg-surface);
+  color: var(--ink-secondary);
+  font-size: 0.74rem;
+  font-weight: 600;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.btn-romance-layer:hover {
+  border-color: #fb7185;
+  color: #fecdd3;
+}
+
+.btn-romance-layer.active {
+  border-color: rgba(251, 113, 133, 0.72);
+  background: rgba(244, 63, 94, 0.2);
+  color: #fecdd3;
+}
+
+.cache-hit-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 7px;
+  border-radius: 2px;
+  border: 1px solid var(--line-subtle);
+  background: var(--bg-inset);
+  color: var(--ink-secondary);
+  font-size: 0.75rem;
+  font-weight: 600;
+  cursor: help;
+}
+
+.cache-hit-badge.high {
+  border-color: rgba(126, 163, 82, 0.58);
+  background: linear-gradient(
+    90deg,
+    rgba(126, 163, 82, 0.18) 0%,
+    rgba(214, 161, 39, 0.15) 100%
+  );
+  color: #c7e68e;
+}
+
+/* =========================================================
    RESPONSIVE BREAKPOINTS
    ========================================================= */
 @media (max-width: 1120px) {
   .lobby-grid {
+    grid-template-columns: 1fr;
+  }
+
+  .world-forge-body {
     grid-template-columns: 1fr;
   }
 
@@ -4434,10 +5067,13 @@ p {
   .dilemma-options,
   .squad-grid,
   .squad-editor-grid,
+  .squad-editor-grid-4,
   .squad-editor-models,
   .squad-editor-texts,
   .vault-form-row-3,
-  .vault-form-row-2 {
+  .vault-form-row-4,
+  .vault-form-row-2,
+  .lore-briefing-grid {
     grid-template-columns: 1fr;
   }
 

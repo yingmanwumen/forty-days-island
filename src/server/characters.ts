@@ -3,7 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { ZONE_MAP } from '../shared/island.js';
 import { VILLAGER_ARCHETYPES } from '../shared/presets.js';
-import type { CharacterProfile, ZoneId } from '../shared/types.js';
+import type { CharacterProfile, GenderType, ZoneId } from '../shared/types.js';
 
 export const WASTELAND_AVATAR_PALETTE = [
   '#f59e0b',
@@ -22,19 +22,32 @@ export const WASTELAND_AVATAR_PALETTE = [
 
 export const MAX_NAME_LEN = 12;
 export const MAX_ROLE_TITLE_LEN = 16;
+export const MAX_FACTION_LEN = 24;
+export const MAX_BACKSTORY_LEN = 120;
 export const MAX_PERSONALITY_LEN = 120;
 export const MAX_SECRET_GOAL_LEN = 120;
 export const MAX_FLAW_LEN = 100;
 
+const VALID_GENDERS = new Set<GenderType>(['男', '女', '非二元']);
+
 export interface CharacterInput {
   name?: string;
   roleTitle?: string;
+  gender?: GenderType | string;
+  faction?: string;
+  backstory?: string;
   avatarColor?: string;
   glyph?: string;
   personality?: string;
   secretGoal?: string;
   flaw?: string;
   startZone?: ZoneId | string;
+}
+
+export function normalizeGender(value: unknown): GenderType | undefined {
+  if (typeof value !== 'string') return undefined;
+  const trimmed = value.trim() as GenderType;
+  return VALID_GENDERS.has(trimmed) ? trimmed : undefined;
 }
 
 export class CharacterStoreError extends Error {
@@ -116,6 +129,9 @@ export const BUILTIN_CHARACTERS: ReadonlyArray<CharacterProfile> =
     id: `builtin-${String(idx + 1).padStart(2, '0')}`,
     name: archetype.name,
     roleTitle: archetype.roleTitle,
+    gender: archetype.gender,
+    faction: archetype.faction,
+    backstory: archetype.backstory,
     avatarColor: archetype.avatarColor,
     glyph: archetype.glyph,
     personality: archetype.personality,
@@ -188,11 +204,19 @@ export class CharacterStore {
             ? rec.createdAt.trim()
             : new Date(0).toISOString();
 
+        const gender = normalizeGender(rec.gender);
+        const faction = truncateText(rec.faction, MAX_FACTION_LEN) || undefined;
+        const backstory =
+          truncateText(rec.backstory, MAX_BACKSTORY_LEN) || undefined;
+
         loaded.push({
           id,
           name,
           roleTitle:
             truncateText(rec.roleTitle, MAX_ROLE_TITLE_LEN) || '荒岛流浪者',
+          ...(gender ? { gender } : {}),
+          ...(faction ? { faction } : {}),
+          ...(backstory ? { backstory } : {}),
           avatarColor: normalizeAvatarColor(rec.avatarColor, i),
           glyph: normalizeGlyph(rec.glyph, name),
           personality:
@@ -243,6 +267,10 @@ export class CharacterStore {
 
     const roleTitle =
       truncateText(input.roleTitle, MAX_ROLE_TITLE_LEN) || '荒岛流浪者';
+    const gender = normalizeGender(input.gender);
+    const faction = truncateText(input.faction, MAX_FACTION_LEN) || undefined;
+    const backstory =
+      truncateText(input.backstory, MAX_BACKSTORY_LEN) || undefined;
     const personality =
       truncateText(input.personality, MAX_PERSONALITY_LEN) ||
       '沉默寡言，深藏不露。';
@@ -262,6 +290,9 @@ export class CharacterStore {
       id: generateCharacterId(origin),
       name,
       roleTitle,
+      ...(gender ? { gender } : {}),
+      ...(faction ? { faction } : {}),
+      ...(backstory ? { backstory } : {}),
       avatarColor,
       glyph,
       personality,
@@ -357,6 +388,16 @@ export class CharacterStore {
       patch.roleTitle !== undefined
         ? truncateText(patch.roleTitle, MAX_ROLE_TITLE_LEN) || current.roleTitle
         : current.roleTitle;
+    const nextGender =
+      patch.gender !== undefined ? normalizeGender(patch.gender) : current.gender;
+    const nextFaction =
+      patch.faction !== undefined
+        ? truncateText(patch.faction, MAX_FACTION_LEN) || undefined
+        : current.faction;
+    const nextBackstory =
+      patch.backstory !== undefined
+        ? truncateText(patch.backstory, MAX_BACKSTORY_LEN) || undefined
+        : current.backstory;
     const nextPersonality =
       patch.personality !== undefined
         ? truncateText(patch.personality, MAX_PERSONALITY_LEN) ||
@@ -391,6 +432,9 @@ export class CharacterStore {
       ...current,
       name: nextName,
       roleTitle: nextRoleTitle,
+      gender: nextGender,
+      faction: nextFaction,
+      backstory: nextBackstory,
       avatarColor: nextAvatarColor,
       glyph: nextGlyph,
       personality: nextPersonality,
