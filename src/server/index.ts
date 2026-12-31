@@ -1,3 +1,4 @@
+import crypto from 'node:crypto';
 import fs from 'node:fs';
 import http, { type IncomingMessage, type ServerResponse } from 'node:http';
 import path from 'node:path';
@@ -9,15 +10,26 @@ import {
   VILLAGER_ARCHETYPES,
 } from '../shared/presets.js';
 import type {
+  CharacterProfile,
   EffortLevel,
   GameConfig,
   GodInterventionType,
 } from '../shared/types.js';
 import {
+  AgyCallError,
+  callAgyGenerateCharacters,
+  cleanupAgyConversations,
+  inferEffortFromModelId,
   listAgyModels,
+  type AgyCharacterGenRunner,
   type AgyChronicleRunner,
   type AgyDecisionRunner,
 } from './agy.js';
+import {
+  CharacterStore,
+  CharacterStoreError,
+  type CharacterInput,
+} from './characters.js';
 import { RunManager } from './engine.js';
 import { formatRunMarkdown } from './mythic.js';
 import { RunStore } from './store.js';
@@ -42,7 +54,10 @@ const MIME_TYPES: Record<string, string> = {
 
 function setCorsHeaders(res: ServerResponse): void {
   res.setHeader('Access-Control-Allow-Origin', '*');
-  res.setHeader('Access-Control-Allow-Methods', 'GET, POST, DELETE, OPTIONS');
+  res.setHeader(
+    'Access-Control-Allow-Methods',
+    'GET, POST, PUT, DELETE, OPTIONS',
+  );
   res.setHeader('Access-Control-Allow-Headers', 'Content-Type');
 }
 
@@ -130,10 +145,20 @@ function serveStaticFile(
   return true;
 }
 
+const VALID_EFFORTS = new Set<EffortLevel>([
+  'low',
+  'medium',
+  'high',
+  'xhigh',
+  'default',
+]);
+
 export interface AppServerOptions {
   store?: RunStore;
+  characterStore?: CharacterStore;
   runner?: AgyDecisionRunner;
   chronicleRunner?: AgyChronicleRunner;
+  characterGenRunner?: AgyCharacterGenRunner;
   cleanupConversations?: (ids: string[]) => Promise<void>;
   distDir?: string;
 }
@@ -141,12 +166,19 @@ export interface AppServerOptions {
 export function createAppServer(opts: AppServerOptions = {}): {
   server: http.Server;
   manager: RunManager;
+  characterStore: CharacterStore;
 } {
+  const cleanupConversations =
+    opts.cleanupConversations ?? cleanupAgyConversations;
+  const characterStore = opts.characterStore ?? new CharacterStore();
+  const characterGenRunner =
+    opts.characterGenRunner ?? callAgyGenerateCharacters;
+
   const manager = new RunManager({
     store: opts.store,
     runner: opts.runner,
     chronicleRunner: opts.chronicleRunner,
-    cleanupConversations: opts.cleanupConversations,
+    cleanupConversations,
   });
   const distDir = opts.distDir ?? path.resolve(process.cwd(), 'dist');
 
@@ -181,6 +213,151 @@ export function createAppServer(opts: AppServerOptions = {}): {
           zones: ISLAND_ZONES,
         });
         return;
+      }
+
+      // GET /api/characters
+      if (method === 'GET' && pathname === '/api/characters') {
+        sendJson(res, 200, { characters: characterStore.listCharacters() });
+        return;
+      }
+
+      // POST /api/characters/generate
+      if (method === 'POST' && pathname === '/api/characters/generate') {
+        const body = await readJsonBody<{
+          count?: number;
+          theme?: string;
+          modelId?: string;
+          effort?: EffortLevel;
+          saveToVault?: boolean;
+        }>(req);
+
+        const rawCount = Number(body.count ?? 4);
+        const count = Number.isFinite(rawCount)
+          ? Math.max(1, Math.min(12, Math.round(rawCount)))
+          : 4;
+        const theme =
+          typeof body.theme === 'string' ? body.theme.trim().slice(0, 80) : '';
+        const modelId =
+          typeof body.modelId === 'string' && body.modelId.trim()
+            ? body.modelId.trim()
+            : 'gemini-helium-low';
+        const effort: EffortLevel =
+          body.effort && VALID_EFFORTS.has(body.effort)
+            ? body.effort
+            : inferEffortFromModelId(modelId).effort;
+        const saveToVault = body.saveToVault !== false;
+        const existingNames = characterStore
+          .listCharacters()
+          .map((c) => c.name);
+
+        const conversationIdsToClean: string[] = [];
+        try {
+          const result = await characterGenRunner({
+            count,
+            theme: theme || undefined,
+            existingNames,
+            modelId,
+            effort,
+            timeoutSec: 90,
+          });
+
+          if (result.conversationId) {
+            conversationIdsToClean.push(result.conversationId);
+          }
+          if (result.extraConversationIds?.length) {
+            conversationIdsToClean.push(...result.extraConversationIds);
+          }
+
+          let generatedProfiles: CharacterProfile[];
+          if (saveToVault) {
+            generatedProfiles = characterStore.addMany(result.characters, 'ai');
+          } else {
+            const now = new Date().toISOString();
+            generatedProfiles = result.characters.map((draft) => ({
+              ...draft,
+              id: `ai-preview-${Date.now().toString(36)}-${crypto.randomBytes(3).toString('hex')}`,
+              origin: 'ai',
+              createdAt: now,
+            }));
+          }
+
+          sendJson(res, 200, {
+            characters: generatedProfiles,
+            vault: characterStore.listCharacters(),
+            usage: result.usage,
+          });
+        } catch (err) {
+          if (err instanceof AgyCallError && err.conversationIds.length > 0) {
+            conversationIdsToClean.push(...err.conversationIds);
+          }
+          const msg = err instanceof Error ? err.message : String(err);
+          sendJson(res, 500, { error: msg });
+        } finally {
+          if (conversationIdsToClean.length > 0) {
+            await cleanupConversations(conversationIdsToClean);
+          }
+        }
+        return;
+      }
+
+      // POST /api/characters
+      if (method === 'POST' && pathname === '/api/characters') {
+        const body = await readJsonBody<CharacterInput>(req);
+        try {
+          const character = characterStore.createCharacter(body, 'custom');
+          sendJson(res, 201, {
+            character,
+            characters: characterStore.listCharacters(),
+          });
+        } catch (err) {
+          if (err instanceof CharacterStoreError) {
+            sendJson(res, err.status, { error: err.message });
+            return;
+          }
+          throw err;
+        }
+        return;
+      }
+
+      // PUT / DELETE /api/characters/:id
+      const charMatch = pathname.match(/^\/api\/characters\/([^/]+)$/);
+      if (charMatch) {
+        const charId = decodeURIComponent(charMatch[1]);
+
+        if (method === 'PUT') {
+          const body = await readJsonBody<Partial<CharacterInput>>(req);
+          try {
+            const character = characterStore.updateCharacter(charId, body);
+            sendJson(res, 200, {
+              character,
+              characters: characterStore.listCharacters(),
+            });
+          } catch (err) {
+            if (err instanceof CharacterStoreError) {
+              sendJson(res, err.status, { error: err.message });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
+
+        if (method === 'DELETE') {
+          try {
+            characterStore.deleteCharacter(charId);
+            sendJson(res, 200, {
+              ok: true,
+              characters: characterStore.listCharacters(),
+            });
+          } catch (err) {
+            if (err instanceof CharacterStoreError) {
+              sendJson(res, err.status, { error: err.message });
+              return;
+            }
+            throw err;
+          }
+          return;
+        }
       }
 
       // GET /api/runs
@@ -436,7 +613,7 @@ export function createAppServer(opts: AppServerOptions = {}): {
     }
   });
 
-  return { server, manager };
+  return { server, manager, characterStore };
 }
 
 const isMain =

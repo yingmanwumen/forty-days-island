@@ -2,6 +2,17 @@ import { spawn } from 'node:child_process';
 import fs from 'node:fs';
 import os from 'node:os';
 import path from 'node:path';
+import {
+  MAX_FLAW_LEN,
+  MAX_NAME_LEN,
+  MAX_PERSONALITY_LEN,
+  MAX_ROLE_TITLE_LEN,
+  MAX_SECRET_GOAL_LEN,
+  normalizeAvatarColor,
+  normalizeZone,
+  pickGlyphFromName,
+  truncateText,
+} from './characters.js';
 import type {
   ActionType,
   AgyModelFamily,
@@ -162,6 +173,82 @@ export interface AgyChronicleResult {
 export type AgyChronicleRunner = (
   req: AgyChronicleRequest,
 ) => Promise<AgyChronicleResult>;
+
+export const CHARACTER_GEN_JSON_SCHEMA_STRING = JSON.stringify({
+  type: 'object',
+  required: ['characters'],
+  properties: {
+    characters: {
+      type: 'array',
+      minItems: 1,
+      maxItems: 12,
+      items: {
+        type: 'object',
+        required: [
+          'name',
+          'roleTitle',
+          'personality',
+          'secretGoal',
+          'flaw',
+          'startZone',
+          'avatarColor',
+        ],
+        properties: {
+          name: { type: 'string' },
+          roleTitle: { type: 'string' },
+          personality: { type: 'string' },
+          secretGoal: { type: 'string' },
+          flaw: { type: 'string' },
+          startZone: {
+            type: 'string',
+            enum: [
+              'campfire',
+              'shore',
+              'forest',
+              'spring',
+              'granary',
+              'obelisk',
+              'cliff',
+            ],
+          },
+          avatarColor: { type: 'string' },
+        },
+      },
+    },
+  },
+});
+
+export interface GeneratedCharacterDraft {
+  name: string;
+  roleTitle: string;
+  avatarColor: string;
+  glyph: string;
+  personality: string;
+  secretGoal: string;
+  flaw: string;
+  startZone: ZoneId;
+}
+
+export interface AgyCharacterGenRequest {
+  count: number;
+  theme?: string;
+  existingNames?: string[];
+  modelId: string;
+  effort: EffortLevel;
+  timeoutSec?: number;
+  signal?: AbortSignal;
+}
+
+export interface AgyCharacterGenResult {
+  characters: GeneratedCharacterDraft[];
+  usage: TokenUsage;
+  conversationId?: string;
+  extraConversationIds?: string[];
+}
+
+export type AgyCharacterGenRunner = (
+  req: AgyCharacterGenRequest,
+) => Promise<AgyCharacterGenResult>;
 
 export interface AgyDecisionRequest {
   modelId: string;
@@ -1023,6 +1110,328 @@ export async function callAgyChronicle(
     }
 
     lastFailureReason = `无法解析史官 JSON 卷宗（第 ${attempt + 1} 次尝试）`;
+  }
+
+  throw new AgyCallError(lastFailureReason, {
+    usage: accumulatedUsage,
+    conversationIds,
+  });
+}
+
+function extractBalancedJsonArrays(text: string): unknown[][] {
+  const results: unknown[][] = [];
+  let start = -1;
+  let depth = 0;
+  let inString = false;
+  let escaped = false;
+
+  for (let i = 0; i < text.length; i += 1) {
+    const ch = text[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (ch === '\\') {
+        escaped = true;
+      } else if (ch === '"') {
+        inString = false;
+      }
+      continue;
+    }
+
+    if (ch === '"') {
+      inString = true;
+    } else if (ch === '[') {
+      if (depth === 0) start = i;
+      depth += 1;
+    } else if (ch === ']') {
+      if (depth > 0) {
+        depth -= 1;
+        if (depth === 0 && start !== -1) {
+          const candidate = text.slice(start, i + 1);
+          try {
+            const parsed = JSON.parse(candidate);
+            if (Array.isArray(parsed)) {
+              results.push(parsed);
+            }
+          } catch {
+            // keep scanning
+          }
+          start = -1;
+        }
+      }
+    }
+  }
+  return results;
+}
+
+function extractCharactersList(raw: unknown): unknown[] | null {
+  const unwrap = (val: unknown): unknown[] | null => {
+    if (Array.isArray(val)) return val;
+    if (val && typeof val === 'object') {
+      const rec = val as Record<string, unknown>;
+      for (const key of ['characters', 'villagers', 'profiles', 'items']) {
+        if (Array.isArray(rec[key])) {
+          return rec[key] as unknown[];
+        }
+      }
+    }
+    return null;
+  };
+
+  if (typeof raw !== 'string') {
+    return unwrap(raw);
+  }
+
+  const cleaned = stripAnsi(raw).trim();
+  if (!cleaned) return null;
+
+  // 1. Direct JSON parse (object or array).
+  try {
+    const direct = JSON.parse(cleaned);
+    const list = unwrap(direct);
+    if (list) return list;
+  } catch {
+    // continue
+  }
+
+  // 2. Fenced code blocks.
+  const fenceRe = /```(?:json)?\s*([\s\S]*?)```/gi;
+  let match: RegExpExecArray | null;
+  while ((match = fenceRe.exec(cleaned)) !== null) {
+    try {
+      const inner = JSON.parse(match[1].trim());
+      const list = unwrap(inner);
+      if (list) return list;
+    } catch {
+      // keep trying other fences
+    }
+  }
+
+  // 3. Balanced JSON object containing a characters array.
+  const obj = extractJsonObject(cleaned);
+  if (obj) {
+    const list = unwrap(obj);
+    if (list) return list;
+  }
+
+  // 4. Balanced JSON array containing object entries.
+  const arrays = extractBalancedJsonArrays(cleaned);
+  for (const arr of arrays) {
+    if (
+      arr.some((item) => item && typeof item === 'object' && !Array.isArray(item))
+    ) {
+      return arr;
+    }
+  }
+
+  return null;
+}
+
+export function normalizeGeneratedCharacters(
+  raw: unknown,
+  opts: {
+    count: number;
+    existingNames?: string[];
+  },
+): GeneratedCharacterDraft[] | null {
+  const list = extractCharactersList(raw);
+  if (!list || list.length === 0) return null;
+
+  const maxCount = Math.max(1, Math.min(12, Math.round(opts.count || 4)));
+  const usedNames = new Set<string>(
+    (opts.existingNames ?? [])
+      .map((n) => n.trim().toLowerCase())
+      .filter(Boolean),
+  );
+
+  const normalized: GeneratedCharacterDraft[] = [];
+
+  for (let i = 0; i < list.length && normalized.length < maxCount; i += 1) {
+    const item = list[i];
+    if (!item || typeof item !== 'object' || Array.isArray(item)) continue;
+    const rec = item as Record<string, unknown>;
+
+    const name = truncateText(rec.name, MAX_NAME_LEN);
+    const roleTitle = truncateText(rec.roleTitle, MAX_ROLE_TITLE_LEN);
+    const personality = truncateText(rec.personality, MAX_PERSONALITY_LEN);
+    const secretGoal = truncateText(rec.secretGoal, MAX_SECRET_GOAL_LEN);
+
+    // Filter out incomplete entries missing essential identity fields.
+    if (!name || !roleTitle || !personality || !secretGoal) continue;
+
+    const nameKey = name.toLowerCase();
+    if (usedNames.has(nameKey)) continue;
+    usedNames.add(nameKey);
+
+    const flaw =
+      truncateText(rec.flaw, MAX_FLAW_LEN) || '紧要关头常被私心与多疑反噬。';
+    const startZone = normalizeZone(rec.startZone, 'campfire');
+    const avatarColor = normalizeAvatarColor(rec.avatarColor, normalized.length);
+    const glyph = pickGlyphFromName(name);
+
+    normalized.push({
+      name,
+      roleTitle,
+      avatarColor,
+      glyph,
+      personality,
+      secretGoal,
+      flaw,
+      startZone,
+    });
+  }
+
+  return normalized.length > 0 ? normalized : null;
+}
+
+export function buildCharacterGenPrompt(req: {
+  count: number;
+  theme?: string;
+  existingNames?: string[];
+}): string {
+  const count = Math.max(1, Math.min(12, Math.round(req.count || 4)));
+  const theme = req.theme?.trim();
+  const avoidNames = (req.existingNames ?? [])
+    .map((n) => n.trim())
+    .filter(Boolean);
+
+  const lines: string[] = [
+    `你是暗黑废土孤岛社会实验游戏《荒岛四十天》的人物总策划。`,
+    `请用中文原创生成 ${count} 名极具戏剧张力、人性复杂、彼此利益容易碰撞的荒岛幸存者角色。`,
+    theme
+      ? `【核心主题】所有人物必须紧扣主题「${theme}」，在身份、言谈气质、暗藏目标与致命弱点上体现鲜明特色。`
+      : `【风格基调】废土孤岛、资源紧缺、黑曜石碑神秘低语、人前合作人后博弈，既有野心家也有隐忍潜伏者。`,
+    avoidNames.length > 0
+      ? `【禁止重名】绝对不要使用以下已有姓名：${avoidNames.slice(0, 40).join('、')}。`
+      : `【姓名要求】人物之间姓名不可重复，2-4 个汉字（或贴合主题的简短代号），有记忆点。`,
+    `【合法初始区域 startZone（仅限以下 7 个英文 ID 之一，请尽量分散分布）】`,
+    `- campfire（营火广场：公开演讲、舆论与投票中心）`,
+    `- shore（东岸渔礁：捕鱼与海岸漂流物）`,
+    `- forest（北坡密林：伐木与隐秘密谈）`,
+    `- spring（西谷淡泉：取水与平复心智）`,
+    `- granary（公共粮仓：存粮与偷窃冲突高发地）`,
+    `- obelisk（黑曜石碑：刻碑、预言与教义起源）`,
+    `- cliff（南崖瞭望台：高危独处、眺望与密谋）`,
+    `【字段要求】`,
+    `- name：姓名（<= 12 字）`,
+    `- roleTitle：废土身份/前职业头衔（<= 16 字，如“前船医”“黑市估价师”）`,
+    `- personality：外在性格与处世风格（20-80 字，<= 120 字）`,
+    `- secretGoal：不可告人的暗箱私密目标，能引发抢粮、结盟、传谣、立教或放逐冲突（20-80 字，<= 120 字）`,
+    `- flaw：容易被他人利用的致命性格弱点（15-60 字，<= 100 字）`,
+    `- startZone：上述 7 个合法区域 ID 之一`,
+    `- avatarColor：暗色界面下清晰醒目的高对比 6 位十六进制颜色（如 #f59e0b、#38bdf8、#fb7185、#c084fc 等，尽量彼此区分）`,
+    `请严格仅输出一个 JSON 对象，格式为 {"characters": [ ... ]}，不要输出任何额外解释或 Markdown 说明。`,
+  ];
+
+  return lines.join('\n');
+}
+
+export async function callAgyGenerateCharacters(
+  req: AgyCharacterGenRequest,
+): Promise<AgyCharacterGenResult> {
+  const count = Math.max(1, Math.min(12, Math.round(req.count || 4)));
+  const prompt = buildCharacterGenPrompt({
+    count,
+    theme: req.theme,
+    existingNames: req.existingNames,
+  });
+
+  const accumulatedUsage = emptyUsage();
+  const conversationIds: string[] = [];
+  const timeoutSec = Math.max(
+    20,
+    Math.min(180, Math.round(req.timeoutSec ?? 90)),
+  );
+  const timeoutMs = (timeoutSec + 20) * 1000;
+
+  let lastFailureReason = 'AI 人物生成失败';
+
+  for (let attempt = 0; attempt < 2; attempt += 1) {
+    const args = [
+      '--disable-slash-commands',
+      '--model',
+      req.modelId,
+      '--output-format',
+      'json',
+      '--print-timeout',
+      `${timeoutSec}s`,
+    ];
+    if (req.effort !== 'default' && !req.modelId.endsWith(`-${req.effort}`)) {
+      args.push('--effort', req.effort);
+    }
+    if (attempt === 1) {
+      args.push('--json-schema', CHARACTER_GEN_JSON_SCHEMA_STRING);
+    }
+    args.push('-p', prompt);
+
+    let spawnRes: SpawnResult;
+    try {
+      spawnRes = await spawnAgy(args, { timeoutMs, signal: req.signal });
+    } catch (err) {
+      if (err instanceof AgyCallError) {
+        err.usage = accumulatedUsage;
+        err.conversationIds = conversationIds;
+        throw err;
+      }
+      throw new AgyCallError(
+        err instanceof Error ? err.message : String(err),
+        { usage: accumulatedUsage, conversationIds },
+      );
+    }
+
+    const envelopeObj = extractJsonObject(spawnRes.stdout);
+    if (!envelopeObj) {
+      const stderrText = stripAnsi(spawnRes.stderr || spawnRes.stdout).trim();
+      lastFailureReason = `agy 人物生成输出非 JSON (exit=${spawnRes.code}): ${stderrText.slice(0, 180)}`;
+      accumulatedUsage.calls += 1;
+      if (spawnRes.code !== 0) {
+        throw new AgyCallError(lastFailureReason, {
+          usage: accumulatedUsage,
+          conversationIds,
+        });
+      }
+      continue;
+    }
+
+    const envelope = envelopeObj as unknown as AgyJsonOutput;
+    if (envelope.conversation_id) {
+      conversationIds.push(envelope.conversation_id);
+    }
+    addUsage(accumulatedUsage, parseAgyUsage(envelope));
+
+    const normalizedStatus = envelope.status?.toLowerCase();
+    if (
+      spawnRes.code !== 0 ||
+      (normalizedStatus &&
+        normalizedStatus !== 'success' &&
+        normalizedStatus !== 'completed' &&
+        normalizedStatus !== 'ok')
+    ) {
+      const errMsg =
+        envelope.error ||
+        stripAnsi(spawnRes.stderr).trim() ||
+        `agy 人物生成返回异常状态: ${envelope.status ?? `exit ${spawnRes.code}`}`;
+      throw new AgyCallError(errMsg, {
+        usage: accumulatedUsage,
+        conversationIds,
+      });
+    }
+
+    const payload = envelope.structured_output ?? envelope.response;
+    const characters = normalizeGeneratedCharacters(payload, {
+      count,
+      existingNames: req.existingNames,
+    });
+    if (characters && characters.length > 0) {
+      return {
+        characters,
+        usage: accumulatedUsage,
+        conversationId: conversationIds[conversationIds.length - 1],
+        extraConversationIds: conversationIds.slice(0, -1),
+      };
+    }
+
+    lastFailureReason = `无法解析 AI 生成的合法人物列表（第 ${attempt + 1} 次尝试）`;
   }
 
   throw new AgyCallError(lastFailureReason, {

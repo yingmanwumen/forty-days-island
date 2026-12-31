@@ -5,7 +5,9 @@ import path from 'node:path';
 import { describe, it } from 'node:test';
 import type { AddressInfo } from 'node:net';
 import type {
+  CharacterProfile,
   GameRun,
+  RosterSlotConfig,
   SSEEvent,
   VillagerDecision,
 } from '../src/shared/types.js';
@@ -14,10 +16,16 @@ import {
   emptyUsage,
   normalizeChronicleSaga,
   normalizeDecision,
+  normalizeGeneratedCharacters,
   parseAgyModelsOutput,
+  type AgyCharacterGenRunner,
   type AgyChronicleRunner,
   type AgyDecisionRunner,
 } from '../src/server/agy.js';
+import {
+  CharacterStore,
+  CharacterStoreError,
+} from '../src/server/characters.js';
 import { createGameRun, RunManager, runSingleDay } from '../src/server/engine.js';
 import { createAppServer } from '../src/server/index.js';
 import { computeGodStyle } from '../src/server/mythic.js';
@@ -1319,6 +1327,490 @@ describe('Inter-day pacing window, auto-pause on dilemma & POST /api/runs/:id/pa
       assert.equal(finalRun.status, 'completed');
 
       unsub?.();
+    } finally {
+      manager.shutdown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('CharacterStore vault persistence & validation', () => {
+  it('lists 12 builtins, supports CRUD on custom/AI characters, blocks builtin mutation, and persists across restarts', () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdi-chars-'));
+    const filePath = path.join(tmpDir, 'characters.json');
+    try {
+      const store = new CharacterStore(filePath);
+      const initial = store.listCharacters();
+      assert.equal(initial.length, 12);
+      assert.equal(initial[0].id, 'builtin-01');
+      assert.equal(initial[11].id, 'builtin-12');
+      assert.ok(initial.every((c) => c.origin === 'builtin'));
+
+      // Create custom character with invalid zone & hex color -> normalized safely
+      const custom = store.createCharacter({
+        name: '  铁鸦  ',
+        roleTitle: '废土拆船工',
+        personality: '话少手狠，只信扳手和干粮。',
+        secretGoal: '拆空粮仓门锁并独自掌控渔礁。',
+        flaw: '记仇且容易被激将。',
+        startZone: 'invalid_zone',
+        avatarColor: 'not-a-hex',
+      });
+      assert.equal(custom.origin, 'custom');
+      assert.equal(custom.name, '铁鸦');
+      assert.equal(custom.glyph, '鸦');
+      assert.equal(custom.startZone, 'campfire');
+      assert.match(custom.avatarColor, /^#[0-9a-f]{6}$/);
+
+      // English name auto-glyph picks uppercase first letter
+      const eng = store.createCharacter({
+        name: 'kestrel',
+        roleTitle: 'Signal Runner',
+        personality: 'Quick and paranoid.',
+        secretGoal: 'Control the cliff beacon.',
+        flaw: 'Never sleeps.',
+        startZone: 'cliff',
+        avatarColor: '#0f8',
+      });
+      assert.equal(eng.glyph, 'K');
+      assert.equal(eng.avatarColor, '#00ff88');
+      assert.equal(eng.startZone, 'cliff');
+
+      // Update custom character -> updates name and auto-glyph
+      const updated = store.updateCharacter(custom.id, {
+        name: '黑鸦',
+        startZone: 'shore',
+        avatarColor: '#FF5500',
+      });
+      assert.equal(updated.name, '黑鸦');
+      assert.equal(updated.glyph, '鸦');
+      assert.equal(updated.startZone, 'shore');
+      assert.equal(updated.avatarColor, '#ff5500');
+
+      // Builtin cannot be modified or deleted
+      assert.throws(
+        () => store.updateCharacter('builtin-01', { name: '篡改' }),
+        (err: unknown) =>
+          err instanceof CharacterStoreError && err.status === 400,
+      );
+      assert.throws(
+        () => store.deleteCharacter('builtin-01'),
+        (err: unknown) =>
+          err instanceof CharacterStoreError && err.status === 400,
+      );
+      assert.throws(
+        () => store.deleteCharacter('non-existent-id'),
+        (err: unknown) =>
+          err instanceof CharacterStoreError && err.status === 404,
+      );
+
+      // Batch add AI characters
+      const aiAdded = store.addMany(
+        [
+          {
+            name: '灰烬修女',
+            roleTitle: '末世司铎',
+            personality: '低声布道，眼神狂热。',
+            secretGoal: '将黑曜石碑奉为唯一圣坛。',
+            flaw: '遇血月便会语无伦次。',
+            startZone: 'obelisk',
+            avatarColor: '#c084fc',
+          },
+        ],
+        'ai',
+      );
+      assert.equal(aiAdded.length, 1);
+      assert.equal(aiAdded[0].origin, 'ai');
+
+      // Delete one custom character
+      assert.equal(store.deleteCharacter(eng.id), true);
+      assert.equal(store.getCharacter(eng.id), null);
+
+      // Re-open from disk (simulated restart)
+      const reloaded = new CharacterStore(filePath);
+      const list = reloaded.listCharacters();
+      assert.equal(list.length, 14); // 1 ai + 1 custom + 12 builtins
+      assert.equal(list[0].id, aiAdded[0].id);
+      assert.equal(list[1].id, custom.id);
+      assert.equal(list[1].name, '黑鸦');
+      assert.equal(list[2].id, 'builtin-01');
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});
+
+describe('normalizeGeneratedCharacters & roster-based createGameRun', () => {
+  it('normalizes fenced JSON objects, plain arrays, invalid zones, filters incomplete items, and deduplicates names', () => {
+    const fencedRaw = `以下是为你生成的废土人物：
+\`\`\`json
+{
+  "characters": [
+    {
+      "name": "周砚",
+      "roleTitle": "重名测试",
+      "personality": "应被 existingNames 过滤。",
+      "secretGoal": "不应出现。",
+      "flaw": "重复。",
+      "startZone": "granary",
+      "avatarColor": "#f59e0b"
+    },
+    {
+      "name": "锈刀老吴",
+      "roleTitle": "废铁焊工",
+      "personality": "脾气暴躁但精通机关。",
+      "secretGoal": "偷造木筏独自离岛。",
+      "flaw": "夜间恐暗，极易暴露行踪。",
+      "startZone": "nowhere_zone",
+      "avatarColor": "bad-color"
+    },
+    {
+      "name": "锈刀老吴",
+      "roleTitle": "重复条目",
+      "personality": "同批次重名应去重。",
+      "secretGoal": "应被忽略。",
+      "flaw": "重复。",
+      "startZone": "shore",
+      "avatarColor": "#38bdf8"
+    },
+    {
+      "name": "残缺条目",
+      "roleTitle": "缺少性格和目标"
+    }
+  ]
+}
+\`\`\``;
+
+    const fromFenced = normalizeGeneratedCharacters(fencedRaw, {
+      count: 4,
+      existingNames: ['周砚'],
+    });
+    assert.ok(fromFenced);
+    assert.equal(fromFenced.length, 1);
+    assert.equal(fromFenced[0].name, '锈刀老吴');
+    assert.equal(fromFenced[0].glyph, '吴');
+    assert.equal(fromFenced[0].startZone, 'campfire');
+    assert.match(fromFenced[0].avatarColor, /^#[0-9a-f]{6}$/);
+
+    // Direct JSON array with prose citation [1] before it
+    const arrayRaw = `参考废土设定 [1]，直接给出数组：
+[
+  {
+    "name": "Vex",
+    "roleTitle": "黑市译码员",
+    "personality": "冷静毒舌，擅长套话。",
+    "secretGoal": "破解石碑规律掌控全岛。",
+    "flaw": "过度自负。",
+    "startZone": "obelisk",
+    "avatarColor": "#2dd4bf"
+  }
+]`;
+    const fromArray = normalizeGeneratedCharacters(arrayRaw, {
+      count: 2,
+      existingNames: [],
+    });
+    assert.ok(fromArray);
+    assert.equal(fromArray.length, 1);
+    assert.equal(fromArray[0].name, 'Vex');
+    assert.equal(fromArray[0].glyph, 'V');
+    assert.equal(fromArray[0].startZone, 'obelisk');
+
+    // All invalid / duplicate -> returns null to trigger retry
+    const emptyRes = normalizeGeneratedCharacters(
+      JSON.stringify([{ name: '周砚', roleTitle: 'x', personality: 'y', secretGoal: 'z' }]),
+      { count: 3, existingNames: ['周砚'] },
+    );
+    assert.equal(emptyRes, null);
+  });
+
+  it('creates run strictly from roster order (#1 is roster[0], not 周砚), supports per-slot fields, dedupes names, and pads <4', () => {
+    const customRoster: RosterSlotConfig[] = [
+      {
+        characterId: 'ai-001',
+        name: '冷月',
+        roleTitle: '荒原猎手',
+        avatarColor: '#38bdf8',
+        personality: '独来独往，嗅觉敏锐。',
+        secretGoal: '抢占北坡密林并驱逐所有竞争者。',
+        flaw: '不善言辞，投票时常成替罪羊。',
+        startZone: 'forest',
+        modelId: 'gemini-4-neon-high',
+      },
+      {
+        characterId: 'ai-002',
+        name: '冷月', // duplicate name in same run -> auto-suffixed 冷月·二
+        roleTitle: '镜像替身',
+        avatarColor: '#fb7185',
+        personality: '模仿他人言行制造混乱。',
+        secretGoal: '栽赃给真正的冷月。',
+        flaw: '紧张时会露出破绽。',
+        startZone: 'cliff',
+        modelId: 'gemini-helium-medium',
+        effort: 'medium',
+      },
+    ];
+
+    const run = createGameRun({
+      defaultModelId: 'gemini-helium-low',
+      seed: 2026,
+      roster: customRoster,
+    });
+
+    // Padded from 2 -> 4 using non-colliding builtins, config synchronized
+    assert.equal(run.villagers.length, 4);
+    assert.equal(run.config.villagerCount, 4);
+    assert.equal(run.config.roster?.length, 4);
+
+    // #1 (v1, slot 0) is strictly 冷月, NOT 周砚!
+    assert.equal(run.villagers[0].id, 'v1');
+    assert.equal(run.villagers[0].slot, 0);
+    assert.equal(run.villagers[0].name, '冷月');
+    assert.equal(run.villagers[0].zone, 'forest');
+    assert.equal(run.villagers[0].flaw, '不善言辞，投票时常成替罪羊。');
+    assert.equal(run.villagers[0].modelId, 'gemini-4-neon-high');
+    assert.equal(run.villagers[0].effort, 'high');
+
+    // #2 (v2) deduplicated cleanly
+    assert.equal(run.villagers[1].id, 'v2');
+    assert.equal(run.villagers[1].name, '冷月·二');
+    assert.equal(run.villagers[1].zone, 'cliff');
+    assert.equal(run.villagers[1].modelId, 'gemini-helium-medium');
+    assert.equal(run.villagers[1].effort, 'medium');
+
+    // #3 & #4 padded from builtins and inherit defaultModelId
+    assert.equal(run.villagers[2].name, '周砚');
+    assert.equal(run.villagers[2].modelId, 'gemini-helium-low');
+    assert.equal(run.villagers[3].name, '林昭');
+  });
+});
+
+describe('HTTP API: /api/characters CRUD & AI generation with session cleanup', () => {
+  it('handles GET/POST/PUT/DELETE /api/characters, CORS PUT, POST /api/characters/generate & roster run creation', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdi-char-http-'));
+    const store = new RunStore(path.join(tmpDir, 'runs'));
+    const characterStore = new CharacterStore(
+      path.join(tmpDir, 'characters.json'),
+    );
+    const cleanedIds: string[] = [];
+    const receivedGenReqs: Array<{
+      count: number;
+      theme?: string;
+      modelId: string;
+      existingNames?: string[];
+    }> = [];
+
+    const mockCharGenRunner: AgyCharacterGenRunner = async (req) => {
+      receivedGenReqs.push({
+        count: req.count,
+        theme: req.theme,
+        modelId: req.modelId,
+        existingNames: req.existingNames,
+      });
+      return {
+        characters: [
+          {
+            name: '霓虹渡鸦',
+            roleTitle: '赛博拾荒客',
+            avatarColor: '#e879f9',
+            glyph: '鸦',
+            personality: '满口旧世黑话，痴迷拆解遗迹。',
+            secretGoal: '盗取黑曜石碑的核心碎片。',
+            flaw: '见金属就走不动道。',
+            startZone: 'obelisk',
+          },
+          {
+            name: '锈锚',
+            roleTitle: '义体水手',
+            avatarColor: '#38bdf8',
+            glyph: '锚',
+            personality: '豪爽粗犷却暗算人心。',
+            secretGoal: '垄断东岸渔礁的每一条鱼干。',
+            flaw: '义体遇暴风雨会失灵。',
+            startZone: 'shore',
+          },
+        ],
+        usage: makeUsage(260),
+        conversationId: 'conv-gen-main',
+        extraConversationIds: ['conv-gen-retry-0'],
+      };
+    };
+
+    const { server, manager } = createAppServer({
+      store,
+      characterStore,
+      characterGenRunner: mockCharGenRunner,
+      cleanupConversations: async (ids) => {
+        cleanedIds.push(...ids);
+      },
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      // CORS preflight includes PUT
+      const optRes = await fetch(`${base}/api/characters`, {
+        method: 'OPTIONS',
+      });
+      assert.equal(optRes.status, 204);
+      assert.ok(
+        optRes.headers.get('access-control-allow-methods')?.includes('PUT'),
+      );
+
+      // GET /api/characters -> 12 builtins
+      const listRes = await fetch(`${base}/api/characters`);
+      assert.equal(listRes.status, 200);
+      const listData = (await listRes.json()) as {
+        characters: CharacterProfile[];
+      };
+      assert.equal(listData.characters.length, 12);
+
+      // POST /api/characters -> 201
+      const createRes = await fetch(`${base}/api/characters`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          name: '赤狐',
+          roleTitle: '荒原斥候',
+          personality: '机警多变，擅长挑拨离间。',
+          secretGoal: '借刀杀人除掉所有强者。',
+          flaw: '多疑到不敢喝别人递的水。',
+          startZone: 'spring',
+          avatarColor: '#fb7185',
+        }),
+      });
+      assert.equal(createRes.status, 201);
+      const createdData = (await createRes.json()) as {
+        character: CharacterProfile;
+        characters: CharacterProfile[];
+      };
+      assert.equal(createdData.character.name, '赤狐');
+      assert.equal(createdData.characters.length, 13);
+
+      // PUT /api/characters/:id -> 200 for custom, 400 for builtin, 404 for missing
+      const putRes = await fetch(
+        `${base}/api/characters/${createdData.character.id}`,
+        {
+          method: 'PUT',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            roleTitle: '暗影斥候',
+            startZone: 'cliff',
+          }),
+        },
+      );
+      assert.equal(putRes.status, 200);
+      const putData = (await putRes.json()) as {
+        character: CharacterProfile;
+        characters: CharacterProfile[];
+      };
+      assert.equal(putData.character.roleTitle, '暗影斥候');
+      assert.equal(putData.character.startZone, 'cliff');
+
+      const putBuiltin = await fetch(`${base}/api/characters/builtin-01`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: '非法修改' }),
+      });
+      assert.equal(putBuiltin.status, 400);
+
+      const putMissing = await fetch(`${base}/api/characters/does-not-exist`, {
+        method: 'PUT',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ name: '无此人' }),
+      });
+      assert.equal(putMissing.status, 404);
+
+      // POST /api/characters/generate (default saveToVault=true & default modelId='gemini-helium-low')
+      const genRes = await fetch(`${base}/api/characters/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          count: 2,
+          theme: '赛博拾荒者',
+        }),
+      });
+      assert.equal(genRes.status, 200);
+      const genData = (await genRes.json()) as {
+        characters: CharacterProfile[];
+        vault: CharacterProfile[];
+        usage: { totalTokens: number };
+      };
+      assert.equal(genData.characters.length, 2);
+      assert.equal(genData.characters[0].origin, 'ai');
+      assert.equal(genData.vault.length, 15);
+      assert.equal(genData.usage.totalTokens, 260);
+      assert.equal(receivedGenReqs[0].modelId, 'gemini-helium-low');
+      assert.equal(receivedGenReqs[0].theme, '赛博拾荒者');
+      assert.ok(receivedGenReqs[0].existingNames?.includes('赤狐'));
+      assert.ok(cleanedIds.includes('conv-gen-main'));
+      assert.ok(cleanedIds.includes('conv-gen-retry-0'));
+
+      // POST /api/characters/generate with saveToVault=false does not mutate vault
+      const previewRes = await fetch(`${base}/api/characters/generate`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          count: 2,
+          saveToVault: false,
+        }),
+      });
+      assert.equal(previewRes.status, 200);
+      const previewData = (await previewRes.json()) as {
+        characters: CharacterProfile[];
+        vault: CharacterProfile[];
+      };
+      assert.equal(previewData.characters.length, 2);
+      assert.equal(previewData.vault.length, 15);
+
+      // POST /api/runs with generated characters as roster puts them at #1 & #2
+      const rosterRunRes = await fetch(`${base}/api/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '自定义编队测试',
+          roster: genData.characters.map((c) => ({
+            characterId: c.id,
+            name: c.name,
+            roleTitle: c.roleTitle,
+            avatarColor: c.avatarColor,
+            glyph: c.glyph,
+            personality: c.personality,
+            secretGoal: c.secretGoal,
+            flaw: c.flaw,
+            startZone: c.startZone,
+          })),
+        }),
+      });
+      assert.equal(rosterRunRes.status, 201);
+      const { run } = (await rosterRunRes.json()) as { run: GameRun };
+      assert.equal(run.villagers[0].name, '霓虹渡鸦');
+      assert.equal(run.villagers[1].name, '锈锚');
+      assert.equal(run.villagers.length, 4);
+
+      // DELETE /api/characters/:id -> 400 builtin, 404 missing, 200 custom
+      const delBuiltin = await fetch(`${base}/api/characters/builtin-01`, {
+        method: 'DELETE',
+      });
+      assert.equal(delBuiltin.status, 400);
+
+      const delMissing = await fetch(`${base}/api/characters/no-such-char`, {
+        method: 'DELETE',
+      });
+      assert.equal(delMissing.status, 404);
+
+      const delCustom = await fetch(
+        `${base}/api/characters/${createdData.character.id}`,
+        { method: 'DELETE' },
+      );
+      assert.equal(delCustom.status, 200);
+      const delData = (await delCustom.json()) as {
+        ok: boolean;
+        characters: CharacterProfile[];
+      };
+      assert.equal(delData.ok, true);
+      assert.equal(delData.characters.length, 14);
     } finally {
       manager.shutdown();
       await new Promise<void>((resolve) => server.close(() => resolve()));

@@ -21,6 +21,7 @@ import type {
   GodInterventionType,
   LegendEntry,
   ResourceType,
+  RosterSlotConfig,
   RumorRecord,
   RunStatus,
   RunSummary,
@@ -43,6 +44,19 @@ import {
   type AgyChronicleRunner,
   type AgyDecisionRunner,
 } from './agy.js';
+import {
+  BUILTIN_CHARACTERS,
+  MAX_FLAW_LEN,
+  MAX_NAME_LEN,
+  MAX_PERSONALITY_LEN,
+  MAX_ROLE_TITLE_LEN,
+  MAX_SECRET_GOAL_LEN,
+  normalizeAvatarColor,
+  normalizeGlyph,
+  normalizeZone,
+  pickGlyphFromName,
+  truncateText,
+} from './characters.js';
 import {
   computeGodStyle,
   createOpeningLegend,
@@ -137,12 +151,47 @@ function adjustTrust(
   v.trust[targetId] = clamp(Math.round(current + delta), -100, 100);
 }
 
-function pickGlyphFromName(name: string, fallback: string): string {
-  const trimmed = name.trim();
-  if (!trimmed) return fallback;
-  const chars = Array.from(trimmed);
-  const last = chars[chars.length - 1];
-  return /[a-zA-Z0-9]/.test(last) ? chars[0].toUpperCase() : last;
+const DUPLICATE_NAME_SUFFIXES = [
+  '',
+  '·二',
+  '·三',
+  '·四',
+  '·五',
+  '·六',
+  '·七',
+  '·八',
+  '·九',
+  '·十',
+  '·十一',
+  '·十二',
+] as const;
+
+function dedupeRosterName(baseName: string, usedNames: Set<string>): string {
+  const cleanBase = truncateText(baseName, MAX_NAME_LEN) || '流亡者';
+  if (!usedNames.has(cleanBase)) {
+    usedNames.add(cleanBase);
+    return cleanBase;
+  }
+  for (let i = 1; i < DUPLICATE_NAME_SUFFIXES.length; i += 1) {
+    const suffix = DUPLICATE_NAME_SUFFIXES[i];
+    const maxBaseLen = Math.max(1, MAX_NAME_LEN - Array.from(suffix).length);
+    const candidate = `${truncateText(cleanBase, maxBaseLen)}${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+  }
+  let n = 13;
+  while (true) {
+    const suffix = `·${n}`;
+    const maxBaseLen = Math.max(1, MAX_NAME_LEN - Array.from(suffix).length);
+    const candidate = `${truncateText(cleanBase, maxBaseLen)}${suffix}`;
+    if (!usedNames.has(candidate)) {
+      usedNames.add(candidate);
+      return candidate;
+    }
+    n += 1;
+  }
 }
 
 export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun {
@@ -152,11 +201,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
       : 'standard';
   const preset = getScenarioPreset(scenario);
 
-  const villagerCount = clamp(
-    Math.round(Number(partialConfig.villagerCount ?? 6) || 6),
-    4,
-    12,
-  );
+  const hasCustomRoster =
+    Array.isArray(partialConfig.roster) && partialConfig.roster.length > 0;
+
   const totalDays = clamp(
     Math.round(Number(partialConfig.totalDays ?? 40) || 40),
     3,
@@ -203,6 +250,80 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
       ? partialConfig.title.trim().slice(0, 60)
       : `荒岛四十天 · ${preset.name}`;
 
+  let finalRoster: RosterSlotConfig[] | undefined;
+  if (hasCustomRoster) {
+    const rawSlots = partialConfig.roster!.slice(0, 12);
+    const usedNames = new Set<string>();
+    const normalized: RosterSlotConfig[] = [];
+
+    for (let i = 0; i < rawSlots.length; i += 1) {
+      const slot = rawSlots[i];
+      const baseName = truncateText(slot?.name, MAX_NAME_LEN) || `流亡者${i + 1}`;
+      const uniqueName = dedupeRosterName(baseName, usedNames);
+      const slotModelId =
+        typeof slot?.modelId === 'string' && slot.modelId.trim()
+          ? slot.modelId.trim()
+          : undefined;
+      const slotEffort =
+        slot?.effort && VALID_EFFORTS.has(slot.effort)
+          ? slot.effort
+          : slotModelId
+            ? inferEffortFromModelId(slotModelId).effort
+            : undefined;
+
+      normalized.push({
+        ...(slot?.characterId?.trim()
+          ? { characterId: slot.characterId.trim() }
+          : {}),
+        name: uniqueName,
+        roleTitle:
+          truncateText(slot?.roleTitle, MAX_ROLE_TITLE_LEN) || '荒岛流浪者',
+        avatarColor: normalizeAvatarColor(slot?.avatarColor, i),
+        glyph: normalizeGlyph(slot?.glyph, baseName),
+        personality:
+          truncateText(slot?.personality, MAX_PERSONALITY_LEN) ||
+          '沉默寡言，深藏不露。',
+        secretGoal:
+          truncateText(slot?.secretGoal, MAX_SECRET_GOAL_LEN) ||
+          '在四十天的孤岛暗箱中活到最后。',
+        flaw:
+          truncateText(slot?.flaw, MAX_FLAW_LEN) || '多疑且难以真正信任同伴。',
+        startZone: normalizeZone(slot?.startZone, 'campfire'),
+        ...(slotModelId ? { modelId: slotModelId } : {}),
+        ...(slotEffort ? { effort: slotEffort } : {}),
+      });
+    }
+
+    if (normalized.length < 4) {
+      for (const builtin of BUILTIN_CHARACTERS) {
+        if (normalized.length >= 4) break;
+        if (usedNames.has(builtin.name)) continue;
+        usedNames.add(builtin.name);
+        normalized.push({
+          characterId: builtin.id,
+          name: builtin.name,
+          roleTitle: builtin.roleTitle,
+          avatarColor: builtin.avatarColor,
+          glyph: builtin.glyph,
+          personality: builtin.personality,
+          secretGoal: builtin.secretGoal,
+          flaw: builtin.flaw,
+          startZone: builtin.startZone,
+        });
+      }
+    }
+
+    finalRoster = normalized;
+  }
+
+  const villagerCount = finalRoster
+    ? finalRoster.length
+    : clamp(
+        Math.round(Number(partialConfig.villagerCount ?? 6) || 6),
+        4,
+        12,
+      );
+
   const config: GameConfig = {
     title,
     scenario,
@@ -219,7 +340,9 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
     dayDelayMs,
     pauseOnDilemma,
     seed,
-    villagerOverrides: partialConfig.villagerOverrides,
+    ...(finalRoster
+      ? { roster: finalRoster }
+      : { villagerOverrides: partialConfig.villagerOverrides }),
   };
 
   const overrideMap = new Map(
@@ -238,53 +361,98 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
           ? '第0天：东北角那座黑曜石碑在暮色中仿佛发出低鸣，碑上的残句让人脊背发凉。'
           : '第0天：海难后漂流至此，众人约定坚持四十天等待潮尽之舟。';
 
-  for (let slot = 0; slot < villagerCount; slot += 1) {
-    const archetype = VILLAGER_ARCHETYPES[slot % VILLAGER_ARCHETYPES.length];
-    const ov = overrideMap.get(slot);
+  if (finalRoster) {
+    for (let slot = 0; slot < finalRoster.length; slot += 1) {
+      const cfg = finalRoster[slot];
+      const modelId = cfg.modelId?.trim() || defaultModelId;
+      const effort: EffortLevel =
+        cfg.effort && VALID_EFFORTS.has(cfg.effort)
+          ? cfg.effort
+          : cfg.modelId?.trim()
+            ? inferEffortFromModelId(modelId).effort
+            : defaultEffort;
 
-    const name = ov?.name?.trim() || archetype.name;
-    const roleTitle = ov?.roleTitle?.trim() || archetype.roleTitle;
-    const modelId = ov?.modelId?.trim() || defaultModelId;
-    const effort: EffortLevel =
-      ov?.effort && VALID_EFFORTS.has(ov.effort)
-        ? ov.effort
-        : ov?.modelId?.trim()
-          ? inferEffortFromModelId(modelId).effort
-          : defaultEffort;
+      villagers.push({
+        id: `v${slot + 1}`,
+        slot,
+        name: cfg.name,
+        roleTitle: cfg.roleTitle,
+        avatarColor: cfg.avatarColor,
+        glyph: cfg.glyph || pickGlyphFromName(cfg.name),
+        personality: cfg.personality,
+        secretGoal: cfg.secretGoal,
+        flaw: cfg.flaw,
+        modelId,
+        effort,
+        alive: true,
+        exiled: false,
+        zone: cfg.startZone,
+        hp: 100,
+        hunger: scenario === 'famine' ? 78 : 92,
+        sanity: scenario === 'paranoia' ? 75 : 90,
+        inventory: { ...preset.startingPersonal },
+        mood: scenario === 'paranoia' ? 'suspicious' : 'calm',
+        trust: {},
+        memories: [openingMemory],
+        stats: {
+          liesCount: 0,
+          whispersCount: 0,
+          stealsCount: 0,
+          carvingsCount: 0,
+          contributionsCount: 0,
+          accusationsCount: 0,
+        },
+      });
+    }
+  } else {
+    for (let slot = 0; slot < villagerCount; slot += 1) {
+      const archetype = VILLAGER_ARCHETYPES[slot % VILLAGER_ARCHETYPES.length];
+      const ov = overrideMap.get(slot);
 
-    villagers.push({
-      id: `v${slot + 1}`,
-      slot,
-      name,
-      roleTitle,
-      avatarColor: archetype.avatarColor,
-      glyph: ov?.name?.trim()
-        ? pickGlyphFromName(name, archetype.glyph)
-        : archetype.glyph,
-      personality: ov?.personality?.trim() || archetype.personality,
-      secretGoal: ov?.secretGoal?.trim() || archetype.secretGoal,
-      flaw: archetype.flaw,
-      modelId,
-      effort,
-      alive: true,
-      exiled: false,
-      zone: archetype.startZone,
-      hp: 100,
-      hunger: scenario === 'famine' ? 78 : 92,
-      sanity: scenario === 'paranoia' ? 75 : 90,
-      inventory: { ...preset.startingPersonal },
-      mood: scenario === 'paranoia' ? 'suspicious' : 'calm',
-      trust: {},
-      memories: [openingMemory],
-      stats: {
-        liesCount: 0,
-        whispersCount: 0,
-        stealsCount: 0,
-        carvingsCount: 0,
-        contributionsCount: 0,
-        accusationsCount: 0,
-      },
-    });
+      const name = ov?.name?.trim() || archetype.name;
+      const roleTitle = ov?.roleTitle?.trim() || archetype.roleTitle;
+      const modelId = ov?.modelId?.trim() || defaultModelId;
+      const effort: EffortLevel =
+        ov?.effort && VALID_EFFORTS.has(ov.effort)
+          ? ov.effort
+          : ov?.modelId?.trim()
+            ? inferEffortFromModelId(modelId).effort
+            : defaultEffort;
+
+      villagers.push({
+        id: `v${slot + 1}`,
+        slot,
+        name,
+        roleTitle,
+        avatarColor: archetype.avatarColor,
+        glyph: ov?.name?.trim()
+          ? pickGlyphFromName(name, archetype.glyph)
+          : archetype.glyph,
+        personality: ov?.personality?.trim() || archetype.personality,
+        secretGoal: ov?.secretGoal?.trim() || archetype.secretGoal,
+        flaw: archetype.flaw,
+        modelId,
+        effort,
+        alive: true,
+        exiled: false,
+        zone: archetype.startZone,
+        hp: 100,
+        hunger: scenario === 'famine' ? 78 : 92,
+        sanity: scenario === 'paranoia' ? 75 : 90,
+        inventory: { ...preset.startingPersonal },
+        mood: scenario === 'paranoia' ? 'suspicious' : 'calm',
+        trust: {},
+        memories: [openingMemory],
+        stats: {
+          liesCount: 0,
+          whispersCount: 0,
+          stealsCount: 0,
+          carvingsCount: 0,
+          contributionsCount: 0,
+          accusationsCount: 0,
+        },
+      });
+    }
   }
 
   for (const v of villagers) {

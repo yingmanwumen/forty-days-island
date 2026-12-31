@@ -85,6 +85,34 @@ export interface VillagerOverride {
   effort?: EffortLevel;
 }
 
+export interface CharacterProfile {
+  id: string;
+  name: string;
+  roleTitle: string;
+  avatarColor: string;
+  glyph: string;
+  personality: string;
+  secretGoal: string;
+  flaw: string;
+  startZone: ZoneId;
+  origin: 'builtin' | 'custom' | 'ai';
+  createdAt?: string;
+}
+
+export interface RosterSlotConfig {
+  characterId?: string;
+  name: string;
+  roleTitle: string;
+  avatarColor: string;
+  glyph?: string;
+  personality: string;
+  secretGoal: string;
+  flaw: string;
+  startZone: ZoneId;
+  modelId?: string;
+  effort?: EffortLevel;
+}
+
 export interface GameConfig {
   title: string;
   scenario: ScenarioId;
@@ -99,6 +127,7 @@ export interface GameConfig {
   pauseOnDilemma?: boolean;
   seed: number;
   villagerOverrides?: VillagerOverride[];
+  roster?: RosterSlotConfig[];
 }
 
 export interface VillagerDecision {

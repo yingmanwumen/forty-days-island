@@ -5,9 +5,9 @@ import type {
   EffortLevel,
   GameConfig,
   GameRun,
+  RosterSlotConfig,
   RunSummary,
   ScenarioId,
-  VillagerOverride,
 } from '../../shared/types.js';
 import {
   SCENARIO_PRESETS,
@@ -15,7 +15,6 @@ import {
   type ScenarioPreset,
   type VillagerArchetype,
 } from '../../shared/presets.js';
-import { ZONE_MAP } from '../../shared/island.js';
 import { createRun, deleteRun, fetchModels, fetchRuns } from '../api.js';
 import {
   EFFORT_LABELS,
@@ -26,21 +25,13 @@ import {
   pickDefaultModelSelection,
   shortModelLabel,
 } from '../utils.js';
+import { SquadBuilder } from './SquadBuilder.js';
 
 interface LobbyProps {
   scenarios?: ScenarioPreset[];
   archetypes?: VillagerArchetype[];
   onEnterRun: (run: GameRun) => void;
   onOpenRunById: (runId: string) => void;
-}
-
-interface SlotOverrideDraft {
-  name?: string;
-  personality?: string;
-  secretGoal?: string;
-  family?: string;
-  effort?: EffortLevel;
-  modelId?: string;
 }
 
 function scarcityLevel(sc: ScenarioPreset): number {
@@ -93,14 +84,11 @@ export function Lobby({
   const [selectedFamily, setSelectedFamily] = useState<string>('');
   const [selectedEffort, setSelectedEffort] = useState<EffortLevel>('low');
   const [selectedModelId, setSelectedModelId] = useState<string>('');
-  const [villagerCount, setVillagerCount] = useState<number>(6);
+  const [roster, setRoster] = useState<RosterSlotConfig[]>([]);
   const [totalDays, setTotalDays] = useState<number>(40);
   const [concurrency, setConcurrency] = useState<number>(4);
   const [cleanupAgySessions, setCleanupAgySessions] = useState<boolean>(true);
   const [scenario, setScenario] = useState<ScenarioId>('standard');
-  const [overrides, setOverrides] = useState<Record<number, SlotOverrideDraft>>(
-    {},
-  );
 
   const [submitting, setSubmitting] = useState(false);
   const [submitError, setSubmitError] = useState<string | null>(null);
@@ -178,29 +166,6 @@ export function Lobby({
     setSelectedModelId(match.modelId);
   };
 
-  const rosterPreview = useMemo(
-    () => archetypes.slice(0, villagerCount),
-    [archetypes, villagerCount],
-  );
-
-  const updateSlotOverride = (
-    slot: number,
-    patch: Partial<SlotOverrideDraft>,
-  ) => {
-    setOverrides((prev) => ({
-      ...prev,
-      [slot]: { ...(prev[slot] ?? {}), ...patch },
-    }));
-  };
-
-  const clearSlotOverride = (slot: number) => {
-    setOverrides((prev) => {
-      const next = { ...prev };
-      delete next[slot];
-      return next;
-    });
-  };
-
   const handleStartExperiment = async (e: React.FormEvent) => {
     e.preventDefault();
     setSubmitError(null);
@@ -210,47 +175,24 @@ export function Lobby({
       return;
     }
 
-    const clampedDays = Math.max(3, Math.min(100, Math.round(totalDays || 40)));
-    const clampedCount = Math.max(4, Math.min(12, villagerCount));
-    const clampedConc = Math.max(1, Math.min(8, concurrency));
-
-    const villagerOverrides: VillagerOverride[] = [];
-    for (let slot = 0; slot < clampedCount; slot++) {
-      const draft = overrides[slot];
-      if (!draft) continue;
-      const entry: VillagerOverride = { slot };
-      let hasAny = false;
-      if (draft.name?.trim()) {
-        entry.name = draft.name.trim();
-        hasAny = true;
-      }
-      if (draft.personality?.trim()) {
-        entry.personality = draft.personality.trim();
-        hasAny = true;
-      }
-      if (draft.secretGoal?.trim()) {
-        entry.secretGoal = draft.secretGoal.trim();
-        hasAny = true;
-      }
-      if (draft.modelId) {
-        entry.modelId = draft.modelId;
-        entry.effort = draft.effort ?? selectedEffort;
-        hasAny = true;
-      }
-      if (hasAny) villagerOverrides.push(entry);
+    if (roster.length < 4 || roster.length > 12) {
+      setSubmitError('投放编队人数须在 4 至 12 人之间。');
+      return;
     }
+
+    const clampedDays = Math.max(3, Math.min(100, Math.round(totalDays || 40)));
+    const clampedConc = Math.max(1, Math.min(8, concurrency));
 
     const payload: Partial<GameConfig> = {
       title: title.trim() || makeDefaultTitle(),
       scenario,
       totalDays: clampedDays,
-      villagerCount: clampedCount,
+      villagerCount: roster.length,
       defaultModelId: selectedModelId,
       defaultEffort: selectedEffort,
       concurrency: clampedConc,
       cleanupAgySessions,
-      villagerOverrides:
-        villagerOverrides.length > 0 ? villagerOverrides : undefined,
+      roster,
     };
 
     setSubmitting(true);
@@ -274,10 +216,6 @@ export function Lobby({
       setDeletingId(null);
     }
   };
-
-  const customOverrideCount = Object.keys(overrides).filter(
-    (k) => Number(k) < villagerCount,
-  ).length;
 
   return (
     <div className="lobby-page">
@@ -467,70 +405,15 @@ export function Lobby({
               </div>
             </div>
 
-            {/* Villager count + roster preview */}
-            <div className="form-row">
-              <div className="field-label-row">
-                <label className="field-label" htmlFor="villager-count">
-                  投放样本人数
-                </label>
-                <span className="field-value-strong num">{villagerCount} 人</span>
-              </div>
-              <div className="stepper-range-row">
-                <button
-                  type="button"
-                  className="btn-stepper"
-                  aria-label="减少村民"
-                  disabled={villagerCount <= 4}
-                  onClick={() => setVillagerCount((c) => Math.max(4, c - 1))}
-                >
-                  −
-                </button>
-                <input
-                  id="villager-count"
-                  type="range"
-                  className="input-range"
-                  min={4}
-                  max={12}
-                  value={villagerCount}
-                  onChange={(e) => setVillagerCount(Number(e.target.value))}
-                />
-                <button
-                  type="button"
-                  className="btn-stepper"
-                  aria-label="增加村民"
-                  disabled={villagerCount >= 12}
-                  onClick={() => setVillagerCount((c) => Math.min(12, c + 1))}
-                >
-                  +
-                </button>
-              </div>
-              <div className="roster-preview-grid">
-                {rosterPreview.map((arch, idx) => {
-                  const ov = overrides[idx];
-                  const displayName = ov?.name?.trim() || arch.name;
-                  const zoneName = ZONE_MAP[arch.startZone]?.name ?? arch.startZone;
-                  return (
-                    <div key={arch.name} className="preview-villager">
-                      <span
-                        className="preview-glyph"
-                        style={{
-                          borderColor: arch.avatarColor,
-                          color: arch.avatarColor,
-                        }}
-                      >
-                        {displayName.slice(-1)}
-                      </span>
-                      <div className="preview-text">
-                        <strong>{displayName}</strong>
-                        <span>
-                          {arch.roleTitle} · {zoneName}
-                        </span>
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </div>
+            {/* Active Squad + AI Forge + Character Vault */}
+            <SquadBuilder
+              archetypes={archetypes}
+              families={families}
+              defaultFamily={activeFamilyObj?.family ?? selectedFamily}
+              defaultModelId={selectedModelId}
+              defaultEffort={selectedEffort}
+              onRosterChange={setRoster}
+            />
 
             {/* Total days + concurrency + cleanup toggle */}
             <div className="form-split">
@@ -642,146 +525,6 @@ export function Lobby({
               </div>
             </div>
 
-            {/* Collapsible Per-Villager Customizer */}
-            <details className="customizer-drawer">
-              <summary className="customizer-summary">
-                <span>逐人自定义（混合模型 / 性格 / 暗中执念）</span>
-                <span className="customizer-hint">
-                  {customOverrideCount > 0
-                    ? `已覆写 ${customOverrideCount} 人`
-                    : '展开可混搭不同模型，例如 1 名高阶阴谋家配 5 名快模型样本'}
-                </span>
-              </summary>
-              <div className="customizer-body">
-                {rosterPreview.map((arch, slot) => {
-                  const draft = overrides[slot] ?? {};
-                  const famKey = draft.family ?? selectedFamily;
-                  const famObj =
-                    families.find((f) => f.family === famKey) ?? activeFamilyObj;
-                  const effVal = draft.effort ?? selectedEffort;
-
-                  return (
-                    <div key={slot} className="override-row">
-                      <div className="override-head">
-                        <span
-                          className="override-dot"
-                          style={{ background: arch.avatarColor }}
-                        />
-                        <strong>
-                          #{slot + 1} {draft.name?.trim() || arch.name}
-                        </strong>
-                        <span className="override-role">{arch.roleTitle}</span>
-                        {overrides[slot] && (
-                          <button
-                            type="button"
-                            className="btn-link"
-                            onClick={() => clearSlotOverride(slot)}
-                          >
-                            恢复默认
-                          </button>
-                        )}
-                      </div>
-
-                      <div className="override-fields">
-                        <input
-                          type="text"
-                          className="input-text compact"
-                          placeholder={`姓名（默认 ${arch.name}）`}
-                          value={draft.name ?? ''}
-                          onChange={(e) =>
-                            updateSlotOverride(slot, { name: e.target.value })
-                          }
-                        />
-                        <select
-                          className="input-select compact"
-                          aria-label={`${arch.name} 模型`}
-                          value={draft.family ?? ''}
-                          onChange={(e) => {
-                            const fKey = e.target.value;
-                            if (!fKey) {
-                              updateSlotOverride(slot, {
-                                family: undefined,
-                                effort: undefined,
-                                modelId: undefined,
-                              });
-                              return;
-                            }
-                            const fObj = families.find((f) => f.family === fKey);
-                            const ef =
-                              fObj?.efforts.find((x) => x.effort === effVal) ??
-                              fObj?.efforts[0];
-                            updateSlotOverride(slot, {
-                              family: fKey,
-                              effort: ef?.effort,
-                              modelId: ef?.modelId,
-                            });
-                          }}
-                        >
-                          <option value="">跟随全局模型</option>
-                          {families.map((f) => (
-                            <option key={f.family} value={f.family}>
-                              {f.label}
-                            </option>
-                          ))}
-                        </select>
-
-                        {draft.family && famObj && (
-                          <select
-                            className="input-select compact"
-                            aria-label={`${arch.name} 思维强度`}
-                            value={effVal}
-                            onChange={(e) => {
-                              const nextEff = e.target.value as EffortLevel;
-                              const match = famObj.efforts.find(
-                                (x) => x.effort === nextEff,
-                              );
-                              if (match) {
-                                updateSlotOverride(slot, {
-                                  effort: match.effort,
-                                  modelId: match.modelId,
-                                });
-                              }
-                            }}
-                          >
-                            {famObj.efforts.map((ef) => (
-                              <option key={ef.effort} value={ef.effort}>
-                                强度：{EFFORT_LABELS[ef.effort] ?? ef.effort}
-                              </option>
-                            ))}
-                          </select>
-                        )}
-                      </div>
-
-                      <div className="override-text-pair">
-                        <input
-                          type="text"
-                          className="input-text compact"
-                          placeholder={`性格：${arch.personality}`}
-                          value={draft.personality ?? ''}
-                          onChange={(e) =>
-                            updateSlotOverride(slot, {
-                              personality: e.target.value,
-                            })
-                          }
-                        />
-                        <input
-                          type="text"
-                          className="input-text compact"
-                          placeholder={`暗中目标：${arch.secretGoal}`}
-                          value={draft.secretGoal ?? ''}
-                          onChange={(e) =>
-                            updateSlotOverride(slot, {
-                              secretGoal: e.target.value,
-                            })
-                          }
-                        />
-                      </div>
-                    </div>
-                  );
-                })}
-              </div>
-            </details>
-
             {submitError && (
               <p className="form-error" role="alert">
                 {submitError}
@@ -792,9 +535,11 @@ export function Lobby({
               <button
                 type="submit"
                 className="btn-primary btn-launch"
-                disabled={submitting || !selectedModelId}
+                disabled={submitting || !selectedModelId || roster.length < 4}
               >
-                {submitting ? '正在投放荒岛…' : '投放孤岛 · 开始实验'}
+                {submitting
+                  ? '正在投放荒岛…'
+                  : `投放孤岛 · ${roster.length}人开局`}
               </button>
             </div>
           </form>

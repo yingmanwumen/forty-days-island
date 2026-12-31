@@ -1,5 +1,6 @@
 import type {
   AgyModelsResponse,
+  CharacterProfile,
   ChronicleSaga,
   DayEvent,
   EffortLevel,
@@ -13,6 +14,7 @@ import type {
   RunSummary,
   SSEEvent,
   TokenUsage,
+  ZoneId,
 } from '../shared/types.js';
 import type { IslandZoneDef } from '../shared/island.js';
 import type {
@@ -68,6 +70,82 @@ export function fetchModels(refresh = false): Promise<AgyModelsResponse> {
 
 export function fetchPresets(): Promise<PresetsResponse> {
   return requestJson<PresetsResponse>('/api/presets');
+}
+
+export interface CharacterCreateInput {
+  name: string;
+  roleTitle: string;
+  personality: string;
+  secretGoal: string;
+  flaw: string;
+  startZone: ZoneId;
+  avatarColor?: string;
+}
+
+export type CharacterUpdateInput = Partial<CharacterCreateInput>;
+
+export interface GenerateCharactersInput {
+  count?: number;
+  theme?: string;
+  modelId?: string;
+  effort?: EffortLevel;
+  saveToVault?: boolean;
+}
+
+export interface GenerateCharactersResponse {
+  characters: CharacterProfile[];
+  vault: CharacterProfile[];
+  usage: TokenUsage;
+}
+
+export async function fetchCharacters(): Promise<CharacterProfile[]> {
+  const data = await requestJson<{ characters: CharacterProfile[] }>(
+    '/api/characters',
+  );
+  return data.characters;
+}
+
+export function createCharacter(
+  input: CharacterCreateInput,
+): Promise<{ character: CharacterProfile; characters: CharacterProfile[] }> {
+  return requestJson<{
+    character: CharacterProfile;
+    characters: CharacterProfile[];
+  }>('/api/characters', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
+}
+
+export function updateCharacter(
+  id: string,
+  patch: CharacterUpdateInput,
+): Promise<{ character: CharacterProfile; characters: CharacterProfile[] }> {
+  return requestJson<{
+    character: CharacterProfile;
+    characters: CharacterProfile[];
+  }>(`/api/characters/${encodeURIComponent(id)}`, {
+    method: 'PUT',
+    body: JSON.stringify(patch),
+  });
+}
+
+export function deleteCharacter(
+  id: string,
+): Promise<{ ok: boolean; characters: CharacterProfile[] }> {
+  return requestJson<{ ok: boolean; characters: CharacterProfile[] }>(
+    `/api/characters/${encodeURIComponent(id)}`,
+    { method: 'DELETE' },
+  );
+}
+
+export function generateCharacters(
+  input: GenerateCharactersInput,
+): Promise<GenerateCharactersResponse> {
+  return requestJson<GenerateCharactersResponse>('/api/characters/generate', {
+    method: 'POST',
+    body: JSON.stringify(input),
+  });
 }
 
 export async function fetchRuns(): Promise<RunSummary[]> {
