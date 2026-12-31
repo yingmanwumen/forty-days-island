@@ -18,7 +18,10 @@ interface GodHandPanelProps {
   meddlingCount: number;
   runStatus: RunStatus;
   isReplay: boolean;
+  intermissionActive?: boolean;
   onReturnLive: () => void;
+  onPauseForDrafting?: () => void;
+  onLaunchTomorrow?: () => void;
   onQueueIntervention: (payload: {
     type: GodInterventionType;
     targetVillagerId?: string;
@@ -67,7 +70,10 @@ export function GodHandPanel({
   meddlingCount,
   runStatus,
   isReplay,
+  intermissionActive = false,
   onReturnLive,
+  onPauseForDrafting,
+  onLaunchTomorrow,
   onQueueIntervention,
   onCancelIntervention,
 }: GodHandPanelProps) {
@@ -89,6 +95,17 @@ export function GodHandPanel({
   const [feedback, setFeedback] = useState<string | null>(null);
 
   const disabled = runStatus === 'completed' || runStatus === 'failed';
+  const canLaunchTomorrow =
+    !disabled &&
+    Boolean(onLaunchTomorrow) &&
+    (runStatus === 'paused' || runStatus === 'idle' || intermissionActive);
+
+  const handleDraftFocus = () => {
+    if (intermissionActive && onPauseForDrafting) {
+      onPauseForDrafting();
+      setFeedback('你正在起草明日指令，已自动暂停幕间倒计时；完成后点击下方推进即可。');
+    }
+  };
 
   const handleQueue = async (meta: GodInterventionMeta) => {
     setFeedback(null);
@@ -172,9 +189,20 @@ export function GodHandPanel({
       )}
 
       <section className="god-section">
-        <h3 className="sub-heading">
-          明日黎明待生效队列 ({pendingInterventions.length})
-        </h3>
+        <div className="pending-head-row">
+          <h3 className="sub-heading">
+            明日黎明待生效队列 ({pendingInterventions.length})
+          </h3>
+          {pendingInterventions.length > 0 && canLaunchTomorrow && (
+            <button
+              type="button"
+              className="btn-primary btn-compact"
+              onClick={onLaunchTomorrow}
+            >
+              ⏭ 立刻落岛推进明日
+            </button>
+          )}
+        </div>
         {pendingInterventions.length === 0 ? (
           <p className="muted-line">
             队列为空。下方按类别选择禁忌神权即可暗中拨动孤岛命运。
@@ -281,6 +309,7 @@ export function GodHandPanel({
                           className="input-select"
                           disabled={disabled || aliveVillagers.length === 0}
                           value={selectedTarget}
+                          onFocus={handleDraftFocus}
                           onChange={(e) =>
                             setTargets((prev) => ({
                               ...prev,
@@ -306,6 +335,7 @@ export function GodHandPanel({
                             rows={2}
                             disabled={disabled}
                             value={textVal}
+                            onFocus={handleDraftFocus}
                             onChange={(e) =>
                               setTexts((prev) => ({
                                 ...prev,

@@ -1243,7 +1243,58 @@ p {
 .playback-controls {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 7px;
+}
+
+.pace-control-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 2px;
+  padding: 2px 4px;
+  border-radius: var(--radius-sm);
+  background: var(--bg-inset);
+  border: 1px solid var(--line-subtle);
+}
+
+.pace-label {
+  padding: 0 5px 0 3px;
+  font-size: var(--text-sm);
+  color: var(--ink-muted);
+}
+
+.pace-pill {
+  padding: 2px 7px;
+  border: 1px solid transparent;
+  border-radius: 3px;
+  background: transparent;
+  color: var(--ink-secondary);
+  font-size: var(--text-sm);
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out), color 140ms var(--ease-out);
+}
+
+.pace-pill:hover {
+  color: var(--ink-primary);
+  background: rgba(236, 225, 201, 0.06);
+}
+
+.pace-pill.active {
+  border-color: rgba(214, 161, 39, 0.55);
+  background: var(--accent-ochre-soft);
+  color: #f4d27d;
+  font-weight: 700;
+}
+
+.pace-pill.pace-toggle {
+  margin-left: 3px;
+  border-left: 1px solid var(--line-subtle);
+  border-radius: 3px;
+}
+
+.pace-pill.pace-toggle.active {
+  border-color: rgba(167, 107, 247, 0.58);
+  background: var(--accent-violet-soft);
+  color: #e4ceff;
 }
 
 .telemetry-strip {
@@ -1355,6 +1406,103 @@ p {
   font-size: var(--text-sm);
   color: var(--ink-muted);
   margin-left: 6px;
+}
+
+/* Inter-Day Reading & Intervention Countdown Bar */
+.intermission-banner {
+  position: relative;
+  flex: none;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 7px 16px 9px;
+  background:
+    linear-gradient(90deg, rgba(167, 107, 247, 0.14), rgba(214, 161, 39, 0.14)),
+    var(--bg-surface);
+  border-bottom: 1px solid rgba(214, 161, 39, 0.45);
+  font-size: var(--text-sm);
+  color: var(--ink-primary);
+}
+
+.intermission-text {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+.intermission-text strong {
+  color: #f4d27d;
+  font-size: var(--text-body);
+}
+
+.intermission-queued {
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--accent-violet-soft);
+  border: 1px solid rgba(167, 107, 247, 0.48);
+  color: #e6d1ff;
+  font-weight: 600;
+}
+
+.intermission-actions {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.btn-intermission-god,
+.btn-intermission-hold,
+.btn-intermission-next {
+  padding: 3px 10px;
+  border-radius: 3px;
+  font-size: var(--text-sm);
+  font-weight: 700;
+  transition: background-color 140ms var(--ease-out), border-color 140ms var(--ease-out);
+}
+
+.btn-intermission-god {
+  border: 1px solid rgba(167, 107, 247, 0.7);
+  background: rgba(167, 107, 247, 0.22);
+  color: #ecdfff;
+}
+
+.btn-intermission-god:hover:not(:disabled) {
+  background: rgba(167, 107, 247, 0.34);
+}
+
+.btn-intermission-hold {
+  border: 1px solid var(--line-strong);
+  background: var(--bg-inset);
+  color: var(--ink-primary);
+}
+
+.btn-intermission-hold:hover:not(:disabled) {
+  border-color: var(--accent-ochre);
+}
+
+.btn-intermission-next {
+  border: 1px solid var(--accent-rust);
+  background: var(--accent-rust);
+  color: var(--accent-rust-ink);
+}
+
+.btn-intermission-next:hover:not(:disabled) {
+  background: #e57138;
+}
+
+.intermission-progress {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 0;
+  height: 2.5px;
+  background: linear-gradient(90deg, var(--accent-violet), var(--accent-ochre), var(--accent-rust));
+  transform-origin: left center;
+  transition: transform 200ms linear;
 }
 
 /* Replay Mode Banner with Diagonal Hazard Stripe Accent */
@@ -1562,6 +1710,16 @@ p {
 .dilemma-day {
   font-size: var(--text-sm);
   color: var(--ink-muted);
+}
+
+.dilemma-paused-note {
+  padding: 1px 7px;
+  border-radius: 2px;
+  background: var(--accent-violet-soft);
+  border: 1px solid rgba(167, 107, 247, 0.45);
+  color: #e6d1ff;
+  font-size: var(--text-sm);
+  font-weight: 600;
 }
 
 .dilemma-body {
@@ -2658,6 +2816,18 @@ p {
   border: 1px solid rgba(126, 163, 82, 0.45);
   color: #b4db87;
   font-size: var(--text-sm);
+}
+
+.pending-head-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  margin-bottom: 8px;
+}
+
+.pending-head-row .sub-heading {
+  margin-bottom: 0;
 }
 
 .god-section {

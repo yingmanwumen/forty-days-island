@@ -19,6 +19,7 @@ import {
   startRun,
   stepRun,
   subscribeRunEvents,
+  updateRunPace,
   type PresetsResponse,
 } from './api.js';
 import {
@@ -48,6 +49,14 @@ const TABS: Array<{ id: RightTabId; label: string }> = [
   { id: 'chronicle', label: '史诗与石碑' },
   { id: 'god', label: '暗箱干预' },
 ];
+
+const PACE_OPTIONS: Array<{ ms: number; label: string; title: string }> = [
+  { ms: 2000, label: '2s', title: '极速：每天结束后停顿 2 秒进入下一天' },
+  { ms: 10000, label: '10s', title: '标准：每天结束后留 10 秒阅读与干预（默认）' },
+  { ms: 20000, label: '20s', title: '细读：每天结束后留 20 秒细读与布控' },
+];
+
+const DEFAULT_DAY_DELAY_MS = 10_000;
 
 function getInitialRunIdFromUrl(): string | null {
   try {
@@ -90,6 +99,10 @@ export function App() {
   const [endingOpen, setEndingOpen] = useState<boolean>(false);
   const [controlBusy, setControlBusy] = useState<boolean>(false);
   const [softPausing, setSoftPausing] = useState<boolean>(false);
+  const [nextDayAt, setNextDayAt] = useState<number | null>(null);
+  const [nextDayTotalMs, setNextDayTotalMs] = useState<number>(DEFAULT_DAY_DELAY_MS);
+  const [countdownNow, setCountdownNow] = useState<number>(() => Date.now());
+  const [dilemmaAutoPaused, setDilemmaAutoPaused] = useState<boolean>(false);
   const [soundEnabled, setSoundEnabled] = useState<boolean>(() =>
     wastelandAudio.isEnabled(),
   );
@@ -165,6 +178,8 @@ export function App() {
     setLiveEvents([]);
     setLiveAppliedInterventions([]);
     setSoftPausing(false);
+    setNextDayAt(null);
+    setDilemmaAutoPaused(false);
     setEpicBanner(null);
     lastBannerLegendIdRef.current = null;
     setActiveTab('feed');
@@ -197,6 +212,8 @@ export function App() {
     setLiveDay(null);
     setLiveEvents([]);
     setSoftPausing(false);
+    setNextDayAt(null);
+    setDilemmaAutoPaused(false);
     setEpicBanner(null);
     setEndingOpen(false);
     setToastError(null);
@@ -216,6 +233,14 @@ export function App() {
               ? prev
               : ev.run.villagers[0]?.id ?? null,
           );
+          const snapNext = ev.nextDayAt ?? null;
+          setNextDayAt(snapNext);
+          if (snapNext) {
+            setNextDayTotalMs(
+              Math.max(500, ev.run.config.dayDelayMs ?? DEFAULT_DAY_DELAY_MS),
+            );
+            setCountdownNow(Date.now());
+          }
           if (ev.run.status !== 'running') {
             setLiveDay(null);
             setLiveEvents([]);
@@ -228,6 +253,8 @@ export function App() {
           setLiveDay(ev.day);
           setLiveEvents([]);
           setLiveAppliedInterventions(ev.appliedInterventions);
+          setNextDayAt(null);
+          setDilemmaAutoPaused(false);
           if (ev.weather === 'storm' || ev.weather === 'blood_moon') {
             wastelandAudio.playThunder();
           }
@@ -292,6 +319,14 @@ export function App() {
           setLiveEvents([]);
           setLiveAppliedInterventions([]);
           setSoftPausing(false);
+          const nextAt = ev.nextDayAt ?? null;
+          setNextDayAt(nextAt);
+          if (nextAt) {
+            const now = Date.now();
+            setCountdownNow(now);
+            setNextDayTotalMs(Math.max(500, nextAt - now));
+          }
+          setDilemmaAutoPaused(ev.pauseReason === 'dilemma');
 
           const incomingLegends =
             ev.newLegends ?? ev.snapshot.newLegends ?? [];
@@ -361,18 +396,45 @@ export function App() {
         }
         case 'dilemma_resolved': {
           setRun(ev.run);
+          setDilemmaAutoPaused(false);
           if (ev.legend) {
             triggerEpicBanner(ev.legend);
           }
           break;
         }
         case 'run_status': {
+          if (ev.nextDayAt !== undefined) {
+            setNextDayAt(ev.nextDayAt);
+            if (ev.nextDayAt) {
+              const now = Date.now();
+              setCountdownNow(now);
+              setNextDayTotalMs(Math.max(500, ev.nextDayAt - now));
+            }
+          }
+          if (ev.status === 'running') {
+            setDilemmaAutoPaused(false);
+          } else if (ev.pauseReason === 'dilemma') {
+            setDilemmaAutoPaused(true);
+          }
           setRun((prev) =>
             prev
               ? {
                   ...prev,
                   status: ev.status,
                   pendingInterventions: ev.pendingInterventions,
+                  config:
+                    ev.dayDelayMs !== undefined ||
+                    ev.pauseOnDilemma !== undefined
+                      ? {
+                          ...prev.config,
+                          ...(ev.dayDelayMs !== undefined
+                            ? { dayDelayMs: ev.dayDelayMs }
+                            : {}),
+                          ...(ev.pauseOnDilemma !== undefined
+                            ? { pauseOnDilemma: ev.pauseOnDilemma }
+                            : {}),
+                        }
+                      : prev.config,
                   thinkingVillagerIds:
                     ev.status === 'running' ? prev.thinkingVillagerIds : [],
                 }
@@ -427,10 +489,76 @@ export function App() {
   );
 
   useEffect(() => {
+    if (nextDayAt === null) return;
+    setCountdownNow(Date.now());
+    const timer = window.setInterval(() => {
+      setCountdownNow(Date.now());
+    }, 200);
+    return () => window.clearInterval(timer);
+  }, [nextDayAt]);
+
+  const runControl = useCallback(
+    async (
+      fn: () => Promise<{ status: GameRun['status'] }>,
+      opts?: { softPause?: boolean },
+    ) => {
+      setControlBusy(true);
+      setToastError(null);
+      try {
+        const res = await fn();
+        setRun((prev) => (prev ? { ...prev, status: res.status } : prev));
+        if (opts?.softPause && res.status === 'running') {
+          setSoftPausing(true);
+        } else if (res.status !== 'running') {
+          setSoftPausing(false);
+          setNextDayAt(null);
+        }
+      } catch (err) {
+        setToastError(err instanceof Error ? err.message : '操作执行失败');
+      } finally {
+        setControlBusy(false);
+      }
+    },
+    [],
+  );
+
+  const handleUpdatePace = useCallback(
+    async (patch: { dayDelayMs?: number; pauseOnDilemma?: boolean }) => {
+      if (!run) return;
+      setToastError(null);
+      try {
+        const res = await updateRunPace(run.id, patch);
+        setRun((prev) =>
+          prev
+            ? {
+                ...prev,
+                config: {
+                  ...prev.config,
+                  dayDelayMs: res.dayDelayMs,
+                  pauseOnDilemma: res.pauseOnDilemma,
+                },
+              }
+            : prev,
+        );
+        setNextDayAt(res.nextDayAt);
+        if (res.nextDayAt) {
+          const now = Date.now();
+          setCountdownNow(now);
+          setNextDayTotalMs(Math.max(500, res.nextDayAt - now));
+        }
+      } catch (err) {
+        setToastError(err instanceof Error ? err.message : '更新节奏设置失败');
+      }
+    },
+    [run],
+  );
+
+  useEffect(() => {
     if (!run) return;
     const onKeyDown = (e: KeyboardEvent) => {
       if (endingOpen) return;
-      const tag = (e.target as HTMLElement | null)?.tagName;
+      const el = e.target as HTMLElement | null;
+      const tag = el?.tagName;
       if (tag === 'INPUT' || tag === 'TEXTAREA' || tag === 'SELECT') return;
       if (e.key === 'ArrowLeft') {
         e.preventDefault();
@@ -438,32 +566,27 @@ export function App() {
       } else if (e.key === 'ArrowRight') {
         e.preventDefault();
         stepTimeline(1);
+      } else if (
+        e.code === 'Space' &&
+        tag !== 'BUTTON' &&
+        tag !== 'A' &&
+        !controlBusy &&
+        run.status !== 'completed' &&
+        run.status !== 'failed'
+      ) {
+        e.preventDefault();
+        if (run.status === 'running') {
+          void runControl(() => pauseRun(run.id, false), {
+            softPause: nextDayAt === null,
+          });
+        } else {
+          void runControl(() => startRun(run.id));
+        }
       }
     };
     window.addEventListener('keydown', onKeyDown);
     return () => window.removeEventListener('keydown', onKeyDown);
-  }, [run, endingOpen, stepTimeline]);
-
-  const runControl = async (
-    fn: () => Promise<{ status: GameRun['status'] }>,
-    opts?: { softPause?: boolean },
-  ) => {
-    setControlBusy(true);
-    setToastError(null);
-    try {
-      const res = await fn();
-      setRun((prev) => (prev ? { ...prev, status: res.status } : prev));
-      if (opts?.softPause && res.status === 'running') {
-        setSoftPausing(true);
-      } else if (res.status !== 'running') {
-        setSoftPausing(false);
-      }
-    } catch (err) {
-      setToastError(err instanceof Error ? err.message : '操作执行失败');
-    } finally {
-      setControlBusy(false);
-    }
-  };
+  }, [run, endingOpen, stepTimeline, controlBusy, nextDayAt, runControl]);
 
   const handleResolveDilemma = async (dilemmaId: string, optionId: string) => {
     if (!run) return;
@@ -538,6 +661,15 @@ export function App() {
 
   const isFinished = run.status === 'completed' || run.status === 'failed';
   const isRunning = run.status === 'running';
+  const isIntermission = isRunning && nextDayAt !== null && !isFinished;
+  const remainMs = isIntermission ? Math.max(0, nextDayAt - countdownNow) : 0;
+  const remainSec = Math.ceil(remainMs / 1000);
+  const remainRatio =
+    isIntermission && nextDayTotalMs > 0
+      ? Math.max(0, Math.min(1, remainMs / nextDayTotalMs))
+      : 0;
+  const currentDayDelayMs = run.config.dayDelayMs ?? DEFAULT_DAY_DELAY_MS;
+  const pauseOnDilemma = run.config.pauseOnDilemma ?? true;
 
   return (
     <div className="theater-page">
@@ -606,6 +738,7 @@ export function App() {
                   type="button"
                   className="btn-primary btn-compact"
                   disabled={controlBusy || isFinished}
+                  title="自动逐日演化（按空格键可随时暂停/继续）"
                   onClick={() => runControl(() => startRun(run.id))}
                 >
                   ▶ 自动演化
@@ -624,24 +757,72 @@ export function App() {
                 <button
                   type="button"
                   className="btn-secondary btn-compact"
-                  disabled={controlBusy || softPausing}
+                  disabled={controlBusy || (!isIntermission && softPausing)}
+                  title="暂停自动演化（按空格键也可切换）"
                   onClick={() =>
                     runControl(() => pauseRun(run.id, false), {
-                      softPause: true,
+                      softPause: !isIntermission,
                     })
                   }
                 >
-                  {softPausing ? '本天结束暂停' : '⏸ 暂停'}
+                  {!isIntermission && softPausing ? '本天结束暂停' : '⏸ 暂停'}
                 </button>
+                {isIntermission ? (
+                  <button
+                    type="button"
+                    className="btn-primary btn-compact"
+                    disabled={controlBusy}
+                    onClick={() => runControl(() => startRun(run.id))}
+                  >
+                    ⏭ 立刻下一天
+                  </button>
+                ) : (
+                  <button
+                    type="button"
+                    className="btn-danger-outline btn-compact"
+                    disabled={controlBusy}
+                    onClick={() => runControl(() => pauseRun(run.id, true))}
+                  >
+                    ⏹ 中止本日
+                  </button>
+                )}
+              </>
+            )}
+
+            {!isFinished && (
+              <div
+                className="pace-control-group"
+                role="group"
+                aria-label="自动演化幕间停顿设置"
+              >
+                <span className="pace-label">幕间</span>
+                {PACE_OPTIONS.map((opt) => {
+                  const active = currentDayDelayMs === opt.ms;
+                  return (
+                    <button
+                      key={opt.ms}
+                      type="button"
+                      className={`pace-pill num${active ? ' active' : ''}`}
+                      aria-pressed={active}
+                      title={opt.title}
+                      onClick={() => handleUpdatePace({ dayDelayMs: opt.ms })}
+                    >
+                      {opt.label}
+                    </button>
+                  );
+                })}
                 <button
                   type="button"
-                  className="btn-danger-outline btn-compact"
-                  disabled={controlBusy}
-                  onClick={() => runControl(() => pauseRun(run.id, true))}
+                  className={`pace-pill pace-toggle${pauseOnDilemma ? ' active' : ''}`}
+                  aria-pressed={pauseOnDilemma}
+                  title="触发「天命抉择」时自动暂停自动演化，方便从容裁决"
+                  onClick={() =>
+                    handleUpdatePace({ pauseOnDilemma: !pauseOnDilemma })
+                  }
                 >
-                  ⏹ 中止本日
+                  抉择停
                 </button>
-              </>
+              </div>
             )}
 
             {run.currentDay >= 1 && (
@@ -753,6 +934,60 @@ export function App() {
         </div>
       </nav>
 
+      {/* Inter-Day Reading & Intervention Countdown Bar */}
+      {isIntermission && (
+        <div className="intermission-banner" role="status" aria-live="polite">
+          <div className="intermission-text num">
+            <span className="ink-stamp stamp-ochre">幕间干预窗</span>
+            <span>
+              第 {run.currentDay} 天已结，距第 {run.currentDay + 1} 天黎明还有{' '}
+              <strong>{remainSec}s</strong>
+            </span>
+            {run.pendingInterventions.length > 0 && (
+              <span className="intermission-queued">
+                已排程 {run.pendingInterventions.length} 项暗箱干预
+              </span>
+            )}
+          </div>
+          <div className="intermission-actions">
+            {activeTab !== 'god' && (
+              <button
+                type="button"
+                className="btn-intermission-god"
+                disabled={controlBusy}
+                onClick={() => {
+                  setActiveTab('god');
+                  void runControl(() => pauseRun(run.id, false));
+                }}
+              >
+                ⚡ 停住并暗箱干预
+              </button>
+            )}
+            <button
+              type="button"
+              className="btn-intermission-hold"
+              disabled={controlBusy}
+              onClick={() => runControl(() => pauseRun(run.id, false))}
+            >
+              ⏸ 停住慢慢看
+            </button>
+            <button
+              type="button"
+              className="btn-intermission-next"
+              disabled={controlBusy}
+              onClick={() => runControl(() => startRun(run.id))}
+            >
+              ⏭ 立刻进入第 {run.currentDay + 1} 天
+            </button>
+          </div>
+          <div
+            className="intermission-progress"
+            style={{ transform: `scaleX(${remainRatio.toFixed(4)})` }}
+            aria-hidden="true"
+          />
+        </div>
+      )}
+
       {/* Replay Mode Banner with Hazard Trim */}
       {view.isReplay && (
         <div className="replay-banner">
@@ -821,6 +1056,7 @@ export function App() {
           {run.activeDilemma && !view.isReplay && !isFinished && (
             <FateDilemmaBar
               dilemma={run.activeDilemma}
+              autoPaused={dilemmaAutoPaused && run.status === 'paused'}
               onResolve={handleResolveDilemma}
             />
           )}
@@ -966,7 +1202,20 @@ export function App() {
                 meddlingCount={run.meddlingCount ?? 0}
                 runStatus={run.status}
                 isReplay={view.isReplay}
+                intermissionActive={isIntermission}
                 onReturnLive={() => setReplayDay(null)}
+                onPauseForDrafting={() => {
+                  if (isIntermission) {
+                    void runControl(() => pauseRun(run.id, false));
+                  }
+                }}
+                onLaunchTomorrow={() => {
+                  if (isIntermission) {
+                    void runControl(() => startRun(run.id));
+                  } else if (!isRunning && !isFinished) {
+                    void runControl(() => stepRun(run.id));
+                  }
+                }}
                 onQueueIntervention={async (payload: {
                   type: GodInterventionType;
                   targetVillagerId?: string;

@@ -261,6 +261,26 @@ export function createAppServer(opts: AppServerOptions = {}): {
           return;
         }
 
+        // POST /api/runs/:id/pace
+        if (method === 'POST' && subPath === 'pace') {
+          const body = await readJsonBody<{
+            dayDelayMs?: number;
+            pauseOnDilemma?: boolean;
+          }>(req);
+          const result = manager.setPace(runId, body);
+          if (!result.ok) {
+            sendJson(res, result.code ?? 400, { error: result.error });
+            return;
+          }
+          sendJson(res, 200, {
+            ok: true,
+            dayDelayMs: result.dayDelayMs,
+            pauseOnDilemma: result.pauseOnDilemma,
+            nextDayAt: result.nextDayAt ?? null,
+          });
+          return;
+        }
+
         // POST /api/runs/:id/intervene
         if (method === 'POST' && subPath === 'intervene') {
           const body = await readJsonBody<{

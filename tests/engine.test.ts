@@ -1165,3 +1165,164 @@ describe('Wave 2: meddlingCount/godStyle, AI Chronicle Historian & Markdown Expo
     }
   });
 });
+
+describe('Inter-day pacing window, auto-pause on dilemma & POST /api/runs/:id/pace', () => {
+  it('defaults to 10s inter-day delay and pauseOnDilemma=true, pauses instantly during countdown, and skips wait on start()', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdi-pace-'));
+    const store = new RunStore(tmpDir);
+    const runner: AgyDecisionRunner = async () => ({
+      decision: {
+        moveTo: 'campfire',
+        action: 'rest',
+        innerThought: '静观其变。',
+        mood: 'calm',
+      },
+      usage: makeUsage(60),
+    });
+
+    const manager = new RunManager({ store, runner });
+    try {
+      const defRun = manager.createRun({ villagerCount: 4, totalDays: 5 });
+      assert.equal(defRun.config.dayDelayMs, 10_000);
+      assert.equal(defRun.config.pauseOnDilemma, true);
+
+      // Create run with 600ms inter-day window, disable dilemma pause for this timer test
+      const run = manager.createRun({
+        villagerCount: 4,
+        totalDays: 5,
+        dayDelayMs: 600,
+        pauseOnDilemma: false,
+        cleanupAgySessions: false,
+      });
+
+      const events: SSEEvent[] = [];
+      const unsub = manager.subscribe(run.id, (ev) => events.push(ev));
+
+      manager.start(run.id);
+      await new Promise((r) => setTimeout(r, 80));
+
+      // Day 1 done, currently in inter-day countdown with nextDayAt populated
+      const d1Done = events.find(
+        (e) => e.type === 'day_complete' && e.snapshot.day === 1,
+      );
+      assert.ok(d1Done && d1Done.type === 'day_complete');
+      assert.equal(d1Done.runStatus, 'running');
+      assert.ok(typeof d1Done.nextDayAt === 'number' && d1Done.nextDayAt > Date.now());
+      assert.equal(manager.getRun(run.id)?.currentDay, 1);
+
+      // New subscriber during countdown immediately receives nextDayAt in snapshot
+      const lateEvents: SSEEvent[] = [];
+      const unsubLate = manager.subscribe(run.id, (ev) => lateEvents.push(ev));
+      assert.equal(lateEvents[0].type, 'snapshot');
+      if (lateEvents[0].type === 'snapshot') {
+        assert.ok(typeof lateEvents[0].nextDayAt === 'number');
+      }
+      unsubLate?.();
+
+      // Calling start() during countdown immediately skips remaining wait into Day 2!
+      manager.start(run.id);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(manager.getRun(run.id)?.currentDay, 2);
+
+      // Now in Day 2 -> Day 3 countdown: pause(false) transitions IMMEDIATELY to paused
+      const pauseRes = manager.pause(run.id, false);
+      assert.equal(pauseRes.ok, true);
+      assert.equal(pauseRes.status, 'paused');
+      assert.equal(manager.getRun(run.id)?.status, 'paused');
+
+      // Wait past 600ms to confirm Day 3 never fires
+      await new Promise((r) => setTimeout(r, 680));
+      assert.equal(manager.getRun(run.id)?.currentDay, 2);
+
+      unsub?.();
+    } finally {
+      manager.shutdown();
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('auto-pauses auto-play when a new FateDilemma triggers and does not re-pause on the same ignored dilemma', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdi-dilemma-pause-'));
+    const store = new RunStore(tmpDir);
+    const runner: AgyDecisionRunner = async () => ({
+      decision: {
+        moveTo: 'campfire',
+        action: 'rest',
+        innerThought: '看看会发生什么。',
+        mood: 'calm',
+      },
+      usage: makeUsage(60),
+    });
+
+    const { server, manager } = createAppServer({ store, runner });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+    const port = (server.address() as AddressInfo).port;
+    const base = `http://127.0.0.1:${port}`;
+
+    try {
+      const createRes = await fetch(`${base}/api/runs`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          title: '抉择暂停与调速测试',
+          villagerCount: 4,
+          totalDays: 5,
+          dayDelayMs: 120,
+          pauseOnDilemma: true,
+          cleanupAgySessions: false,
+          seed: 777,
+        }),
+      });
+      const { run } = (await createRes.json()) as { run: GameRun };
+
+      const events: SSEEvent[] = [];
+      const unsub = manager.subscribe(run.id, (ev) => events.push(ev));
+
+      // Start auto-play: Day 1 completes -> waits 120ms -> Day 2 triggers first FateDilemma -> AUTO-PAUSES!
+      manager.start(run.id);
+      await new Promise((r) => setTimeout(r, 380));
+
+      const afterD2 = manager.getRun(run.id)!;
+      assert.equal(afterD2.currentDay, 2);
+      assert.equal(afterD2.status, 'paused');
+      assert.ok(afterD2.activeDilemma, 'Day 2 should have triggered a FateDilemma');
+
+      const d2Done = events.find(
+        (e) => e.type === 'day_complete' && e.snapshot.day === 2,
+      );
+      assert.ok(d2Done && d2Done.type === 'day_complete');
+      assert.equal(d2Done.runStatus, 'paused');
+      assert.equal(d2Done.pauseReason, 'dilemma');
+      assert.equal(d2Done.nextDayAt, null);
+
+      // Update pace over HTTP POST /api/runs/:id/pace to 80ms while keeping pauseOnDilemma=true
+      const paceRes = await fetch(`${base}/api/runs/${run.id}/pace`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dayDelayMs: 80, pauseOnDilemma: true }),
+      });
+      assert.equal(paceRes.status, 200);
+      const paceData = (await paceRes.json()) as {
+        ok: boolean;
+        dayDelayMs: number;
+        pauseOnDilemma: boolean;
+      };
+      assert.equal(paceData.dayDelayMs, 80);
+      assert.equal(paceData.pauseOnDilemma, true);
+
+      // Explicitly resume WITHOUT resolving Day 2's dilemma: Day 3 -> 4 -> 5 should proceed without re-pausing on old Day 2 dilemma!
+      manager.start(run.id);
+      await new Promise((r) => setTimeout(r, 450));
+
+      const finalRun = manager.getRun(run.id)!;
+      assert.equal(finalRun.currentDay, 5);
+      assert.equal(finalRun.status, 'completed');
+
+      unsub?.();
+    } finally {
+      manager.shutdown();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+});

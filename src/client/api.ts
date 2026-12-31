@@ -121,6 +121,21 @@ export function pauseRun(
   );
 }
 
+export function updateRunPace(
+  id: string,
+  payload: { dayDelayMs?: number; pauseOnDilemma?: boolean },
+): Promise<{
+  ok: boolean;
+  dayDelayMs: number;
+  pauseOnDilemma: boolean;
+  nextDayAt: number | null;
+}> {
+  return requestJson(`/api/runs/${encodeURIComponent(id)}/pace`, {
+    method: 'POST',
+    body: JSON.stringify(payload),
+  });
+}
+
 export function queueIntervention(
   id: string,
   payload: {

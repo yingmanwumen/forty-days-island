@@ -95,6 +95,8 @@ export interface GameConfig {
   concurrency: number;
   cleanupAgySessions: boolean;
   turnTimeoutSec: number;
+  dayDelayMs?: number;
+  pauseOnDilemma?: boolean;
   seed: number;
   villagerOverrides?: VillagerOverride[];
 }
@@ -378,7 +380,7 @@ export interface RunSummary {
 }
 
 export type SSEEvent =
-  | { type: 'snapshot'; run: GameRun }
+  | { type: 'snapshot'; run: GameRun; nextDayAt?: number | null }
   | {
       type: 'day_start';
       day: number;
@@ -407,6 +409,8 @@ export type SSEEvent =
       newLegends?: LegendEntry[];
       activeDilemma?: FateDilemma | null;
       ending?: EndingSummary;
+      nextDayAt?: number | null;
+      pauseReason?: 'dilemma';
     }
   | {
       type: 'dilemma_resolved';
@@ -419,5 +423,9 @@ export type SSEEvent =
       type: 'run_status';
       status: RunStatus;
       pendingInterventions: GodIntervention[];
+      nextDayAt?: number | null;
+      dayDelayMs?: number;
+      pauseOnDilemma?: boolean;
+      pauseReason?: 'dilemma';
     }
   | { type: 'error'; message: string };

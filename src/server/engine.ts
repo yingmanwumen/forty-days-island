@@ -55,6 +55,9 @@ import {
 import { buildChroniclePrompt, buildVillagerPrompt } from './prompts.js';
 import { RunStore, summarizeRun } from './store.js';
 
+export const DEFAULT_DAY_DELAY_MS = 10_000;
+const MAX_DAY_DELAY_MS = 60_000;
+
 const VALID_SCENARIOS = new Set<ScenarioId>([
   'standard',
   'famine',
@@ -169,6 +172,15 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
     15,
     180,
   );
+  const rawDayDelay = partialConfig.dayDelayMs;
+  const dayDelayMs =
+    typeof rawDayDelay === 'number' && Number.isFinite(rawDayDelay)
+      ? clamp(Math.round(rawDayDelay), 0, MAX_DAY_DELAY_MS)
+      : DEFAULT_DAY_DELAY_MS;
+  const pauseOnDilemma =
+    typeof partialConfig.pauseOnDilemma === 'boolean'
+      ? partialConfig.pauseOnDilemma
+      : true;
 
   const defaultModelId =
     typeof partialConfig.defaultModelId === 'string' &&
@@ -204,6 +216,8 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
         ? partialConfig.cleanupAgySessions
         : true,
     turnTimeoutSec,
+    dayDelayMs,
+    pauseOnDilemma,
     seed,
     villagerOverrides: partialConfig.villagerOverrides,
   };
@@ -1847,6 +1861,7 @@ interface ManagedRun {
   autoPlay: boolean;
   abortController?: AbortController;
   nextDayTimer?: NodeJS.Timeout;
+  nextDayAt?: number;
 }
 
 export class RunManager {
@@ -1925,11 +1940,35 @@ export class RunManager {
     return entry ? structuredClone(entry.run) : null;
   }
 
+  private clearNextDayTimer(entry: ManagedRun): void {
+    if (entry.nextDayTimer) {
+      clearTimeout(entry.nextDayTimer);
+      entry.nextDayTimer = undefined;
+    }
+    entry.nextDayAt = undefined;
+  }
+
+  private scheduleNextDay(entry: ManagedRun, delayMs: number): number {
+    this.clearNextDayTimer(entry);
+    const clamped = clamp(Math.round(delayMs), 0, MAX_DAY_DELAY_MS);
+    const nextDayAt = Date.now() + clamped;
+    entry.nextDayAt = nextDayAt;
+    entry.nextDayTimer = setTimeout(() => {
+      entry.nextDayTimer = undefined;
+      entry.nextDayAt = undefined;
+      if (entry.autoPlay && entry.run.status === 'running') {
+        void this.executeDay(entry);
+      }
+    }, clamped);
+    entry.nextDayTimer.unref?.();
+    return nextDayAt;
+  }
+
   deleteRun(id: string): boolean {
     const entry = this.managed.get(id);
     if (entry) {
       entry.autoPlay = false;
-      if (entry.nextDayTimer) clearTimeout(entry.nextDayTimer);
+      this.clearNextDayTimer(entry);
       entry.abortController?.abort();
       entry.subscribers.clear();
       this.managed.delete(id);
@@ -1941,7 +1980,11 @@ export class RunManager {
     const entry = this.getOrLoad(id);
     if (!entry) return null;
     entry.subscribers.add(listener);
-    listener({ type: 'snapshot', run: structuredClone(entry.run) });
+    listener({
+      type: 'snapshot',
+      run: structuredClone(entry.run),
+      nextDayAt: entry.nextDayAt ?? null,
+    });
     return () => {
       entry.subscribers.delete(listener);
     };
@@ -1958,11 +2001,13 @@ export class RunManager {
     }
 
     entry.autoPlay = false;
+    this.clearNextDayTimer(entry);
     entry.run.status = 'running';
     this.broadcast(entry, {
       type: 'run_status',
       status: entry.run.status,
       pendingInterventions: structuredClone(entry.run.pendingInterventions),
+      nextDayAt: null,
     });
     void this.executeDay(entry);
     return { ok: true, status: entry.run.status };
@@ -1977,20 +2022,88 @@ export class RunManager {
 
     entry.autoPlay = true;
     entry.run.status = 'running';
+
+    if (!entry.stepping) {
+      this.clearNextDayTimer(entry);
+      this.broadcast(entry, {
+        type: 'run_status',
+        status: entry.run.status,
+        pendingInterventions: structuredClone(entry.run.pendingInterventions),
+        nextDayAt: null,
+      });
+      void this.executeDay(entry);
+    } else {
+      this.broadcast(entry, {
+        type: 'run_status',
+        status: entry.run.status,
+        pendingInterventions: structuredClone(entry.run.pendingInterventions),
+        nextDayAt: null,
+      });
+    }
+    return { ok: true, status: entry.run.status };
+  }
+
+  setPace(
+    id: string,
+    input: { dayDelayMs?: number; pauseOnDilemma?: boolean },
+  ): {
+    ok: boolean;
+    dayDelayMs?: number;
+    pauseOnDilemma?: boolean;
+    nextDayAt?: number | null;
+    error?: string;
+    code?: number;
+  } {
+    const entry = this.getOrLoad(id);
+    if (!entry) return { ok: false, error: '实验不存在', code: 404 };
+
+    let delayChanged = false;
+    if (
+      typeof input.dayDelayMs === 'number' &&
+      Number.isFinite(input.dayDelayMs)
+    ) {
+      entry.run.config.dayDelayMs = clamp(
+        Math.round(input.dayDelayMs),
+        0,
+        MAX_DAY_DELAY_MS,
+      );
+      delayChanged = true;
+    }
+    if (typeof input.pauseOnDilemma === 'boolean') {
+      entry.run.config.pauseOnDilemma = input.pauseOnDilemma;
+    }
+
+    const dayDelayMs = entry.run.config.dayDelayMs ?? DEFAULT_DAY_DELAY_MS;
+    const pauseOnDilemma = entry.run.config.pauseOnDilemma ?? true;
+
+    // If currently waiting between days, reschedule cleanly when dayDelayMs changes.
+    if (
+      delayChanged &&
+      entry.nextDayTimer &&
+      !entry.stepping &&
+      entry.autoPlay &&
+      entry.run.status === 'running'
+    ) {
+      this.scheduleNextDay(entry, dayDelayMs);
+    }
+
+    entry.run.updatedAt = new Date().toISOString();
+    this.store.saveRun(entry.run);
     this.broadcast(entry, {
       type: 'run_status',
       status: entry.run.status,
       pendingInterventions: structuredClone(entry.run.pendingInterventions),
+      nextDayAt: entry.nextDayAt ?? null,
+      dayDelayMs,
+      pauseOnDilemma,
     });
 
-    if (!entry.stepping) {
-      if (entry.nextDayTimer) {
-        clearTimeout(entry.nextDayTimer);
-        entry.nextDayTimer = undefined;
-      }
-      void this.executeDay(entry);
-    }
-    return { ok: true, status: entry.run.status };
+    return {
+      ok: true,
+      dayDelayMs,
+      pauseOnDilemma,
+      nextDayAt: entry.nextDayAt ?? null,
+    };
   }
 
   pause(
@@ -2001,10 +2114,7 @@ export class RunManager {
     if (!entry) return { ok: false, error: '实验不存在', code: 404 };
 
     entry.autoPlay = false;
-    if (entry.nextDayTimer) {
-      clearTimeout(entry.nextDayTimer);
-      entry.nextDayTimer = undefined;
-    }
+    this.clearNextDayTimer(entry);
 
     if (entry.stepping) {
       if (abort && entry.abortController) {
@@ -2026,6 +2136,7 @@ export class RunManager {
         type: 'run_status',
         status: entry.run.status,
         pendingInterventions: structuredClone(entry.run.pendingInterventions),
+        nextDayAt: null,
       });
     }
 
@@ -2261,8 +2372,10 @@ export class RunManager {
   private async executeDay(entry: ManagedRun): Promise<void> {
     if (entry.stepping) return;
     entry.stepping = true;
+    this.clearNextDayTimer(entry);
     const controller = new AbortController();
     entry.abortController = controller;
+    let pendingNextDayDelayMs: number | null = null;
 
     // Backup pre-day state so a hard abort restores cleanly without partial mutations.
     const backup = structuredClone({
@@ -2296,10 +2409,34 @@ export class RunManager {
       // If the run was deleted mid-day, stop immediately.
       if (!this.managed.has(entry.run.id)) return;
 
+      let pauseReason: 'dilemma' | undefined;
+      const pauseOnDilemma = entry.run.config.pauseOnDilemma ?? true;
+      const triggeredNewDilemma = Boolean(snapshot.triggeredDilemma);
+
       if (entry.run.status !== 'completed') {
-        entry.run.status = entry.autoPlay ? 'running' : 'paused';
+        if (entry.autoPlay && pauseOnDilemma && triggeredNewDilemma) {
+          entry.autoPlay = false;
+          entry.run.status = 'paused';
+          pauseReason = 'dilemma';
+        } else {
+          entry.run.status = entry.autoPlay ? 'running' : 'paused';
+        }
       } else {
         entry.autoPlay = false;
+      }
+
+      let nextDayAt: number | null = null;
+      if (entry.autoPlay && entry.run.status === 'running') {
+        const delayMs = clamp(
+          Math.round(entry.run.config.dayDelayMs ?? DEFAULT_DAY_DELAY_MS),
+          0,
+          MAX_DAY_DELAY_MS,
+        );
+        pendingNextDayDelayMs = delayMs;
+        nextDayAt = Date.now() + delayMs;
+        entry.nextDayAt = nextDayAt;
+      } else {
+        entry.nextDayAt = undefined;
       }
 
       entry.run.thinkingVillagerIds = [];
@@ -2319,6 +2456,8 @@ export class RunManager {
           ? structuredClone(entry.run.activeDilemma)
           : null,
         ending: entry.run.ending ? structuredClone(entry.run.ending) : undefined,
+        nextDayAt,
+        pauseReason,
       });
     } catch (err) {
       if (!this.managed.has(entry.run.id)) return;
@@ -2385,17 +2524,18 @@ export class RunManager {
       }
 
       if (
+        pendingNextDayDelayMs !== null &&
         this.managed.has(entry.run.id) &&
         entry.autoPlay &&
         entry.run.status === 'running'
       ) {
-        entry.nextDayTimer = setTimeout(() => {
-          entry.nextDayTimer = undefined;
-          if (entry.autoPlay && entry.run.status === 'running') {
-            void this.executeDay(entry);
-          }
-        }, 450);
-        entry.nextDayTimer.unref?.();
+        const remaining =
+          entry.nextDayAt !== undefined
+            ? Math.max(0, entry.nextDayAt - Date.now())
+            : pendingNextDayDelayMs;
+        this.scheduleNextDay(entry, remaining);
+      } else {
+        entry.nextDayAt = undefined;
       }
     }
   }
@@ -2403,7 +2543,7 @@ export class RunManager {
   shutdown(): void {
     for (const entry of this.managed.values()) {
       entry.autoPlay = false;
-      if (entry.nextDayTimer) clearTimeout(entry.nextDayTimer);
+      this.clearNextDayTimer(entry);
       entry.abortController?.abort();
       entry.subscribers.clear();
     }

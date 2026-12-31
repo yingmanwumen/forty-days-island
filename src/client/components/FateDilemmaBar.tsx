@@ -3,6 +3,7 @@ import type { FateChoiceOption, FateDilemma } from '../../shared/types.js';
 
 interface FateDilemmaBarProps {
   dilemma: FateDilemma;
+  autoPaused?: boolean;
   onResolve: (dilemmaId: string, optionId: string) => Promise<void>;
 }
 
@@ -13,7 +14,11 @@ const TONE_LABELS: Record<FateChoiceOption['tone'], string> = {
   observe: '冷观',
 };
 
-export function FateDilemmaBar({ dilemma, onResolve }: FateDilemmaBarProps) {
+export function FateDilemmaBar({
+  dilemma,
+  autoPaused = false,
+  onResolve,
+}: FateDilemmaBarProps) {
   const [collapsed, setCollapsed] = useState(false);
   const [submittingId, setSubmittingId] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
@@ -42,6 +47,11 @@ export function FateDilemmaBar({ dilemma, onResolve }: FateDilemmaBarProps) {
           <span className="dilemma-day num">
             DAY {String(dilemma.day).padStart(2, '0')}
           </span>
+          {autoPaused && (
+            <span className="dilemma-paused-note">
+              已为你暂停演化 · 裁决后可继续
+            </span>
+          )}
         </div>
         <button
           type="button"
