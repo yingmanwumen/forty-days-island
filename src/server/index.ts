@@ -19,6 +19,7 @@ import {
   AgyCallError,
   callAgyGenerateCharacters,
   cleanupAgyConversations,
+  cleanupOrphanedIsolatedAgyConversations,
   inferEffortFromModelId,
   listAgyModels,
   type AgyCharacterGenRunner,
@@ -629,15 +630,25 @@ if (isMain) {
     console.log(
       `[forty-days-island] server listening at http://${host}:${port}`,
     );
+    // Sweep any crash-orphaned isolated island-npc conversations from prior runs.
+    void cleanupOrphanedIsolatedAgyConversations('2m');
   });
 
+  let shuttingDown = false;
   const gracefulShutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
     console.log(`[forty-days-island] received ${signal}, shutting down...`);
-    manager.shutdown();
-    server.close(() => {
-      process.exit(0);
-    });
-    setTimeout(() => process.exit(0), 3000).unref();
+    const forceTimer = setTimeout(() => process.exit(0), 5000);
+    forceTimer.unref?.();
+    server.close();
+    void manager
+      .shutdownAndCleanup()
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(forceTimer);
+        process.exit(0);
+      });
   };
 
   process.on('SIGINT', () => gracefulShutdown('SIGINT'));

@@ -308,6 +308,7 @@ export interface GameConfig {
   defaultEffort: EffortLevel;
   concurrency: number;
   cleanupAgySessions: boolean;
+  sessionReuse?: boolean;
   turnTimeoutSec: number;
   dayDelayMs?: number;
   pauseOnDilemma?: boolean;
@@ -405,6 +406,10 @@ export interface VillagerState {
   lastAction?: ActionType;
   lastActionSummary?: string;
   lastError?: string;
+  agySessionId?: string;
+  agySessionModelId?: string;
+  agySessionUsage?: TokenUsage;
+  agySessionLastDay?: number;
   stats: VillagerStats;
 }
 

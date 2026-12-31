@@ -463,6 +463,251 @@ export function buildVillagerPrompt(ctx: PromptContext): string {
   ].join('\n\n');
 }
 
+export function buildVillagerDeltaPrompt(ctx: PromptContext): string {
+  const { run, day, weather, villager, dawnEvents } = ctx;
+  const world = run.world;
+  const weatherMeta = WEATHER_META[weather];
+  const lastDay = villager.agySessionLastDay ?? day - 1;
+  const villagerById = new Map(run.villagers.map((v) => [v.id, v]));
+  const factionById = new Map((run.factions ?? []).map((f) => [f.id, f]));
+  const artifactById = new Map((run.artifacts ?? []).map((a) => [a.id, a]));
+  const sortedVillagers = [...run.villagers].sort((a, b) => a.slot - b.slot);
+  const living = sortedVillagers.filter((v) => v.alive && !v.exiled);
+
+  const leader = run.leaderId
+    ? living.find((v) => v.id === run.leaderId)
+    : undefined;
+  const eraText = run.era
+    ? `${run.era.numeral}·${run.era.name}`
+    : '第Ⅰ纪·失落漂流';
+
+  const newStructures = (run.structures ?? []).filter(
+    (s) => s.builtDay >= lastDay,
+  );
+  const newArtifacts = (run.artifacts ?? []).filter(
+    (a) => (a.discoveredDay ?? -1) >= lastDay,
+  );
+  const newFactions = (run.factions ?? []).filter(
+    (f) => f.foundedDay >= lastDay,
+  );
+  const newInscriptions = run.inscriptions.filter((ins) => ins.day >= lastDay);
+  const newLegends = (run.legends ?? []).filter((l) => l.day >= lastDay);
+  const recentDilemmas = (run.resolvedDilemmas ?? []).filter(
+    (d) => d.day >= lastDay && d.resolvedSummary,
+  );
+
+  const publicRosterLines: string[] = [];
+  for (const v of sortedVillagers) {
+    if (!v.alive || v.exiled) {
+      if ((v.deathDay ?? -1) >= lastDay) {
+        const status = v.exiled
+          ? `已放逐(D${v.deathDay})`
+          : `已亡(D${v.deathDay},${v.deathReason ?? '未知'})`;
+        publicRosterLines.push(`- ${v.id} ${v.name}:${status}`);
+      }
+      continue;
+    }
+    const zName = getWorldZone(world, v.zone).name;
+    const flags: string[] = [];
+    if (v.spouseId) {
+      const sp = villagerById.get(v.spouseId);
+      if (sp) flags.push(`配偶:${sp.name}`);
+    }
+    if (v.pregnantBy && !v.pregnantBy.secret) {
+      flags.push('孕育中');
+    }
+    if (v.conditions?.some((c) => c.type === 'salt_fever')) {
+      flags.push('黑盐热');
+    }
+    if (v.conditions?.some((c) => c.type === 'injured')) {
+      flags.push('负伤');
+    }
+    const flagStr = flags.length > 0 ? ` [${flags.join('/')}]` : '';
+    publicRosterLines.push(`- ${v.id} ${v.name}@${zName}(${v.zone})${flagStr}`);
+  }
+
+  const prevSnapshot = run.history[run.history.length - 1];
+  const yesterdayVisible: string[] = [];
+  if (prevSnapshot) {
+    const prevSelf = prevSnapshot.villagers.find((v) => v.id === villager.id);
+    const prevZone = prevSelf?.zone ?? villager.zone;
+    for (const ev of prevSnapshot.events) {
+      if (
+        ev.visibility === 'public' ||
+        (ev.visibility === 'zone' && ev.zone === prevZone)
+      ) {
+        const tag = ev.visibility === 'public' ? '公开' : '同区';
+        yesterdayVisible.push(
+          `- [${tag}] ${ev.summary}${ev.detail ? `：「${ev.detail}」` : ''}`,
+        );
+      }
+    }
+  }
+
+  const dawnVisible = dawnEvents
+    .filter(
+      (ev) =>
+        ev.visibility === 'public' ||
+        (ev.visibility === 'zone' && ev.zone === villager.zone),
+    )
+    .map((ev) => {
+      const tag = ev.visibility === 'public' ? '公开' : '同区';
+      return `- [${tag}] ${ev.summary}${ev.detail ? `：「${ev.detail}」` : ''}`;
+    });
+
+  const currentZoneDef = getWorldZone(world, villager.zone);
+  const peersInZone = living
+    .filter((v) => v.id !== villager.id && v.zone === villager.zone)
+    .map((v) => `${v.name}(${v.id})`);
+
+  const selfConditions =
+    villager.conditions && villager.conditions.length > 0
+      ? villager.conditions
+          .map((c) => `${c.label}${c.detail ? `(${c.detail})` : ''}`)
+          .join('、')
+      : '健康';
+
+  const selfBonds: string[] = [];
+  if (villager.spouseId) {
+    const sp = villagerById.get(villager.spouseId);
+    selfBonds.push(`配偶:${sp?.name ?? villager.spouseId}`);
+  }
+  const secretLovers = (villager.loverIds ?? [])
+    .filter((id) => id !== villager.spouseId)
+    .map((id) => villagerById.get(id)?.name ?? id);
+  if (secretLovers.length > 0) {
+    selfBonds.push(`情人:${secretLovers.join('、')}`);
+  }
+  if (villager.pregnantBy) {
+    selfBonds.push(
+      `孕育:${villager.pregnantBy.partnerName}之子${villager.pregnantBy.secret ? '(隐秘)' : ''}`,
+    );
+  }
+  if (villager.factionId) {
+    const fac = factionById.get(villager.factionId);
+    if (fac) selfBonds.push(`结社:「${fac.name}」`);
+  }
+
+  const selfArtifacts = (villager.artifactIds ?? [])
+    .map((id) => artifactById.get(id))
+    .filter((a): a is NonNullable<typeof a> => Boolean(a))
+    .map((a) => `${a.name}(${a.effectDesc})`);
+
+  const romanceMap = villager.romance ?? {};
+  const loverSet = new Set(villager.loverIds ?? []);
+  const relationLines = living
+    .filter((v) => v.id !== villager.id)
+    .map((v) => {
+      const trust = villager.trust[v.id] ?? 0;
+      const romance = romanceMap[v.id] ?? 0;
+      const badges: string[] = [];
+      if (villager.spouseId === v.id) badges.push('配偶');
+      else if (loverSet.has(v.id)) badges.push('秘密情人');
+      if (villager.factionId && v.factionId === villager.factionId) {
+        badges.push('同会');
+      }
+      const badgeStr = badges.length > 0 ? `[${badges.join('/')}]` : '';
+      return `- ${v.name}(${v.id})${badgeStr}: 信任${trust}/心动${romance}`;
+    });
+
+  const validOtherIds = living
+    .filter((v) => v.id !== villager.id)
+    .map((v) => `${v.id}=${v.name}`)
+    .join('，');
+
+  const recentMemories = villager.memories.slice(-5);
+
+  const lines: string[] = [
+    `=== 第 ${day}/${run.config.totalDays} 天增量态势 ===`,
+    `纪元：${eraText} | 天气：${weatherMeta.label}（${weatherMeta.effectDesc}）`,
+    ...(run.aphrodisiacNightDay === day
+      ? [
+          '【异香警报】今夜海雾弥漫绯红催情孢子，极易越界私会缠绵或偷情！',
+        ]
+      : []),
+    `营火：${run.campfireLit ? '燃' : '熄（寒冷扣血降心智）'} | 公仓：鱼${run.granary.fish} 木${run.granary.wood} 水${run.granary.water} | 领袖：${leader ? `${leader.name}(${leader.id})` : '无'}`,
+  ];
+
+  if (newStructures.length > 0) {
+    lines.push(
+      `新增设施：${newStructures.map((s) => `${s.name}@${getWorldZone(world, s.zone).name}(${s.effectDesc})`).join('；')}`,
+    );
+  }
+  if (newArtifacts.length > 0) {
+    lines.push(
+      `新现遗物：${newArtifacts
+        .map((a) => {
+          const holder = a.holderId ? villagerById.get(a.holderId)?.name : '未持有';
+          return `${a.name}(持有:${holder ?? '未知'},${a.effectDesc})`;
+        })
+        .join('；')}`,
+    );
+  }
+  if (newFactions.length > 0) {
+    lines.push(
+      `新立结社：${newFactions
+        .map((f) => {
+          const members = f.memberIds
+            .map((id) => villagerById.get(id)?.name ?? id)
+            .join('、');
+          return `「${f.name}」(${f.creed}|${members})`;
+        })
+        .join('；')}`,
+    );
+  }
+  if (newInscriptions.length > 0) {
+    lines.push(
+      '新增铭文：',
+      ...newInscriptions.map(
+        (ins) =>
+          `- D${ins.day}[${ins.isGodOmen ? '神谕' : ins.authorName}]：${ins.text}`,
+      ),
+    );
+  }
+  if (newLegends.length > 0) {
+    lines.push(
+      '新增传说：',
+      ...newLegends.map((l) => `- D${l.day}[${l.title}] ${l.chronicle}`),
+    );
+  }
+  if (recentDilemmas.length > 0) {
+    lines.push(
+      ...recentDilemmas.map(
+        (d) => `近期天命裁决（${d.title}）：${d.resolvedSummary}`,
+      ),
+    );
+  }
+
+  lines.push('全员现状：', ...publicRosterLines);
+
+  if (yesterdayVisible.length > 0) {
+    lines.push(
+      `昨日见闻(D${prevSnapshot.day})：`,
+      ...yesterdayVisible.slice(-12),
+    );
+  }
+  if (dawnVisible.length > 0) {
+    lines.push('今晨见闻：', ...dawnVisible);
+  }
+
+  lines.push(
+    `自身状态：命${villager.hp}/100 饱${villager.hunger}/100 智${villager.sanity}/100 心情:${villager.mood} | 病症:${selfConditions}`,
+    ...(selfBonds.length > 0 ? [`亲密归属：${selfBonds.join(' | ')}`] : []),
+    ...(selfArtifacts.length > 0 ? [`持有遗物：${selfArtifacts.join('；')}`] : []),
+    `背包：鱼${villager.inventory.fish} 木${villager.inventory.wood} 水${villager.inventory.water} | 位置：${currentZoneDef.name}(${villager.zone}) | 同行：${peersInZone.length > 0 ? peersInZone.join('、') : '独处'}`,
+    '双轴关系（信任/心动）：',
+    ...(relationLines.length > 0 ? relationLines : ['- 无其他存活者']),
+    `可用 targetVillagerId：${validOtherIds || '无'}`,
+    '近5条私人记忆：',
+    ...(recentMemories.length > 0
+      ? recentMemories.map((m) => `- ${m}`)
+      : ['- 暂无新记忆']),
+    `沿用你的角色身份「${villager.name}」(${villager.id})、隐秘设定与开局 JSON 规则，直接输出今天的纯 JSON 决策：`,
+  );
+
+  return lines.join('\n');
+}
+
 const CHRONICLE_STATIC_PREFIX: string = [
   '你是《荒岛四十天》的废土吟游史官，正在为这场结束（或进行至阶段尾声）的微型 AI 文明暗箱实验撰写定本史诗与众生判词。',
   '【绝对规则】禁止调用任何工具、禁止读写文件、禁止执行命令，只输出纯 JSON 对象，不要 markdown 代码块或任何解释文字。',

@@ -681,7 +681,7 @@ export function App() {
   const promptTotalTokens = run.usage.inputTokens + run.usage.cacheReadTokens;
   const cacheHitRate =
     promptTotalTokens > 0
-      ? Math.round((run.usage.cacheReadTokens / promptTotalTokens) * 100)
+      ? Number(((run.usage.cacheReadTokens / promptTotalTokens) * 100).toFixed(1))
       : null;
 
   const isFinished = run.status === 'completed' || run.status === 'failed';
@@ -893,10 +893,10 @@ export function App() {
             </span>
             {cacheHitRate !== null && (
               <span
-                className={`cache-hit-badge${cacheHitRate >= 70 ? ' high' : ''}`}
-                title={`缓存命中：${formatTokens(run.usage.cacheReadTokens)} / 总提示输入 ${formatTokens(promptTotalTokens)}（新增未缓存 ${formatTokens(run.usage.inputTokens)}） · 4层前缀缓存+首单预热`}
+                className={`cache-hit-badge${cacheHitRate >= 80 ? ' high' : ''}`}
+                title={`缓存命中：${formatTokens(run.usage.cacheReadTokens)} / 总提示输入 ${formatTokens(promptTotalTokens)}（新增未缓存 ${formatTokens(run.usage.inputTokens)}） · 隔离角色会话(不加载个人 GEMINI.md/Skills) + --resume 增量复用 + 结束自动清理`}
               >
-                ⚡ 缓存命中 {cacheHitRate}%
+                ⚡ 缓存命中 {cacheHitRate.toFixed(1)}%
               </span>
             )}
           </div>

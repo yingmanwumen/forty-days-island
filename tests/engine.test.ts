@@ -17,9 +17,15 @@ import {
   WORLD_BIOMES,
 } from '../src/shared/worldGen.js';
 import {
+  AGY_ISOLATED_AGENT_NAME,
+  AGY_ISOLATED_AGENT_PATH,
+  AGY_ISOLATED_SETTINGS_JSON,
   AgyCallError,
+  buildAgyArgs,
   buildCharacterGenPrompt,
+  computeCumulativeUsageDelta,
   emptyUsage,
+  ensureSandboxDir,
   normalizeChronicleSaga,
   normalizeDecision,
   normalizeGeneratedCharacters,
@@ -35,7 +41,11 @@ import {
 import { createGameRun, RunManager, runSingleDay } from '../src/server/engine.js';
 import { createAppServer } from '../src/server/index.js';
 import { computeGodStyle, formatRunMarkdown } from '../src/server/mythic.js';
-import { buildPromptTiers, buildVillagerPrompt } from '../src/server/prompts.js';
+import {
+  buildPromptTiers,
+  buildVillagerDeltaPrompt,
+  buildVillagerPrompt,
+} from '../src/server/prompts.js';
 import { RunStore, summarizeRun } from '../src/server/store.js';
 
 function makeUsage(tokens = 120) {
@@ -2481,5 +2491,538 @@ describe('Prefix-cache friendly prompt layering & per-model warm-lead scheduling
       3,
       `expected 3 concurrent followers after warm-lead, got ${maxFollowerInFlight}`,
     );
+  });
+});
+
+describe('Persistent per-villager --resume session reuse, delta prompts & lifecycle cleanup', () => {
+  it('computeCumulativeUsageDelta subtracts same-session cumulative totals safely and never yields negatives', () => {
+    const turn1 = {
+      inputTokens: 1800,
+      outputTokens: 160,
+      thinkingTokens: 40,
+      cacheReadTokens: 1200,
+      totalTokens: 2000,
+      calls: 1,
+      errors: 0,
+      totalDurationSec: 1.8,
+    };
+
+    // Fresh session (no previous baseline) -> returns copy as-is
+    assert.deepEqual(computeCumulativeUsageDelta(turn1), turn1);
+
+    // Turn 2 cumulative usage from agy --resume -> exact single-turn delta
+    const turn2Cumulative = {
+      inputTokens: 2450,
+      outputTokens: 310,
+      thinkingTokens: 90,
+      cacheReadTokens: 2150,
+      totalTokens: 2850,
+      calls: 1,
+      errors: 0,
+      totalDurationSec: 1.1,
+    };
+    assert.deepEqual(computeCumulativeUsageDelta(turn2Cumulative, turn1), {
+      inputTokens: 650,
+      outputTokens: 150,
+      thinkingTokens: 50,
+      cacheReadTokens: 950,
+      totalTokens: 850,
+      calls: 1,
+      errors: 0,
+      totalDurationSec: 1.1,
+    });
+
+    // Cumulative input grew, but output/thinking/total dipped (anomalous report) -> clamped to >= 0
+    const weirdCumulative = {
+      inputTokens: 2100,
+      outputTokens: 120,
+      thinkingTokens: 20,
+      cacheReadTokens: 1500,
+      totalTokens: 1900,
+      calls: 1,
+      errors: 0,
+      totalDurationSec: 0.9,
+    };
+    const weirdDelta = computeCumulativeUsageDelta(weirdCumulative, turn1);
+    assert.equal(weirdDelta.inputTokens, 300);
+    assert.equal(weirdDelta.outputTokens, 0);
+    assert.equal(weirdDelta.thinkingTokens, 0);
+    assert.equal(weirdDelta.cacheReadTokens, 300);
+    assert.equal(weirdDelta.totalTokens, 0);
+    assert.equal(weirdDelta.calls, 1);
+
+    // Cumulative duration_seconds also subtracts cleanly when monotonic
+    const turn2MonotonicDuration = {
+      ...turn2Cumulative,
+      totalDurationSec: 4.3,
+    };
+    assert.equal(
+      computeCumulativeUsageDelta(turn2MonotonicDuration, turn1)
+        .totalDurationSec,
+      2.5,
+    );
+
+    // Non-cumulative mock / brand-new session with smaller inputTokens -> returns current as-is
+    const mockSingleTurn = makeUsage(140);
+    assert.deepEqual(
+      computeCumulativeUsageDelta(mockSingleTurn, turn1),
+      mockSingleTurn,
+    );
+
+    // ensureSandboxDir creates the isolated island-npc agent omitting default components, rules, skills, and tools
+    ensureSandboxDir();
+    const agentMd = fs.readFileSync(AGY_ISOLATED_AGENT_PATH, 'utf8');
+    assert.ok(agentMd.includes(`name: ${AGY_ISOLATED_AGENT_NAME}`));
+    assert.ok(agentMd.includes('excludeDefaultComponents: true'));
+    assert.ok(agentMd.includes('tools: []'));
+    assert.ok(agentMd.includes('skills: []'));
+    assert.ok(agentMd.includes('rules: []'));
+
+    // Fresh turn includes --no-server, --disable-slash-commands, --settings, and --agent island-npc
+    const freshArgs = buildAgyArgs(
+      {
+        modelId: 'gemini-helium-low',
+        effort: 'low',
+        prompt: 'full-day-1',
+        timeoutSec: 60,
+        validTargetIds: ['v2'],
+        defaultZone: 'campfire',
+        villagerId: 'v1',
+        villagerName: '周砚',
+        day: 1,
+      },
+      false,
+    );
+    assert.ok(freshArgs.includes('--no-server'));
+    assert.ok(freshArgs.includes('--disable-slash-commands'));
+    const settingsIdx = freshArgs.indexOf('--settings');
+    assert.ok(settingsIdx >= 0);
+    assert.equal(freshArgs[settingsIdx + 1], AGY_ISOLATED_SETTINGS_JSON);
+    const agentIdx = freshArgs.indexOf('--agent');
+    assert.ok(agentIdx >= 0);
+    assert.equal(freshArgs[agentIdx + 1], AGY_ISOLATED_AGENT_NAME);
+    assert.equal(freshArgs.includes('--resume'), false);
+
+    // Resumed turn places --resume <id> before -p and omits --agent (keeps conversation's isolated agent without CLI warning)
+    const args = buildAgyArgs(
+      {
+        modelId: 'gemini-helium-low',
+        effort: 'low',
+        prompt: 'delta',
+        timeoutSec: 60,
+        validTargetIds: ['v2'],
+        defaultZone: 'campfire',
+        villagerId: 'v1',
+        villagerName: '周砚',
+        day: 2,
+      },
+      false,
+      { resumeConversationId: 'conv-abc-123', promptOverride: 'delta-body' },
+    );
+    assert.ok(args.includes('--no-server'));
+    assert.equal(args.includes('--agent'), false);
+    const resumeIdx = args.indexOf('--resume');
+    const promptIdx = args.indexOf('-p');
+    assert.ok(resumeIdx >= 0);
+    assert.equal(args[resumeIdx + 1], 'conv-abc-123');
+    assert.ok(resumeIdx < promptIdx);
+    assert.equal(args[promptIdx + 1], 'delta-body');
+  });
+
+  it('buildVillagerDeltaPrompt is <55% of full prompt and includes new events, vitals, dual-axis relations & last 5 memories', () => {
+    const run = createGameRun({
+      scenario: 'standard',
+      worldBiome: 'volcanic_ash',
+      villagerCount: 4,
+      totalDays: 12,
+      seed: 445566,
+    });
+    const v1 = run.villagers[0];
+    v1.zone = 'shore';
+    v1.hp = 83;
+    v1.hunger = 67;
+    v1.sanity = 74;
+    v1.agySessionLastDay = 2;
+    v1.trust.v2 = 34;
+    v1.romance = { ...v1.romance, v2: 48 };
+    v1.memories = Array.from(
+      { length: 10 },
+      (_, i) => `旧记忆#${String(i + 1).padStart(2, '0')}`,
+    );
+
+    // Add old vs new structure/inscription so only >= lastDay (2) appear
+    run.structures = [
+      {
+        id: 'st-old',
+        type: 'shelter',
+        name: '旧避风木屋',
+        zone: 'forest',
+        builtDay: 1,
+        builderId: 'v2',
+        builderName: run.villagers[1].name,
+        durability: 100,
+        effectDesc: '旧设施',
+      },
+      {
+        id: 'st-new',
+        type: 'watchtower',
+        name: '新崖顶哨塔',
+        zone: 'cliff',
+        builtDay: 2,
+        builderId: 'v3',
+        builderName: run.villagers[2].name,
+        durability: 100,
+        effectDesc: '新设施',
+      },
+    ];
+    run.inscriptions.push({
+      id: 'ins-d2',
+      day: 2,
+      authorId: 'v3',
+      authorName: run.villagers[2].name,
+      text: '第二日新增石碑启示',
+    });
+
+    const dawnEvents = [
+      {
+        id: 'ev-d3-pub',
+        day: 3,
+        kind: 'world' as const,
+        visibility: 'public' as const,
+        summary: '第三日晨雾散去，海面浮现黑盐礁',
+      },
+      {
+        id: 'ev-d3-zone-shore',
+        day: 3,
+        kind: 'world' as const,
+        visibility: 'zone' as const,
+        zone: 'shore' as const,
+        summary: '东岸礁石下出现闪亮铁盒',
+      },
+      {
+        id: 'ev-d3-zone-forest',
+        day: 3,
+        kind: 'world' as const,
+        visibility: 'zone' as const,
+        zone: 'forest' as const,
+        summary: '北坡密林深处异响（不应泄露给东岸）',
+      },
+    ];
+
+    const ctx = {
+      run,
+      day: 3,
+      weather: 'fog' as const,
+      villager: v1,
+      dawnEvents,
+    };
+
+    const fullPrompt = buildVillagerPrompt(ctx);
+    const deltaPrompt = buildVillagerDeltaPrompt(ctx);
+
+    const ratio = deltaPrompt.length / fullPrompt.length;
+    assert.ok(
+      ratio < 0.55,
+      `expected deltaPrompt < 55% of fullPrompt, got ${(ratio * 100).toFixed(1)}% (${deltaPrompt.length}/${fullPrompt.length})`,
+    );
+    assert.ok(deltaPrompt.includes('=== 第 3/12 天增量态势 ==='));
+    assert.ok(deltaPrompt.includes('第三日晨雾散去，海面浮现黑盐礁'));
+    assert.ok(deltaPrompt.includes('东岸礁石下出现闪亮铁盒'));
+    assert.equal(deltaPrompt.includes('不应泄露给东岸'), false);
+    assert.ok(deltaPrompt.includes('新崖顶哨塔'));
+    assert.equal(deltaPrompt.includes('旧避风木屋'), false);
+    assert.ok(deltaPrompt.includes('第二日新增石碑启示'));
+    assert.ok(deltaPrompt.includes('83/100'));
+    assert.ok(deltaPrompt.includes('67/100'));
+    assert.ok(deltaPrompt.includes('74/100'));
+    assert.ok(deltaPrompt.includes('信任34/心动48'));
+    assert.ok(deltaPrompt.includes('旧记忆#10'));
+    assert.ok(deltaPrompt.includes('旧记忆#06'));
+    assert.equal(deltaPrompt.includes('旧记忆#05'), false);
+    assert.equal(deltaPrompt.includes('旧记忆#01'), false);
+    assert.ok(
+      deltaPrompt.includes(
+        `沿用你的角色身份「${v1.name}」(${v1.id})、隐秘设定与开局 JSON 规则，直接输出今天的纯 JSON 决策：`,
+      ),
+    );
+  });
+
+  it('reuses per-villager sessions across Day 1 -> Day 2, cleans up on death/exile, completion, and deleteRun', async () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'fdi-session-reuse-'));
+    const store = new RunStore(tmpDir);
+    const cleanedBatches: string[][] = [];
+    const seenRequests: Array<{
+      day: number;
+      villagerId: string;
+      resumeConversationId?: string;
+      hasFallbackFullPrompt: boolean;
+      promptLen: number;
+      previousInputTokens?: number;
+    }> = [];
+
+    const runner: AgyDecisionRunner = async (req) => {
+      seenRequests.push({
+        day: req.day,
+        villagerId: req.villagerId,
+        resumeConversationId: req.resumeConversationId,
+        hasFallbackFullPrompt: Boolean(req.fallbackFullPrompt),
+        promptLen: req.prompt.length,
+        previousInputTokens: req.previousSessionUsage?.inputTokens,
+      });
+
+      const convId = req.resumeConversationId ?? `sess-${req.villagerId}`;
+      const turnUsage = makeUsage(req.day === 1 ? 200 : 80);
+      const cumulativeUsage = {
+        ...turnUsage,
+        inputTokens: req.day === 1 ? 1500 : 1950,
+        cacheReadTokens: req.day === 1 ? 900 : 1750,
+        totalTokens: req.day === 1 ? 1700 : 2250,
+      };
+
+      // Day 2: v1 & v2 accuse v4 -> v4 gets exiled on Day 2 (2 >= ceil(4/2))!
+      if (req.day === 2 && (req.villagerId === 'v1' || req.villagerId === 'v2')) {
+        return {
+          decision: {
+            moveTo: 'campfire',
+            action: 'accuse',
+            targetVillagerId: 'v4',
+            publicSpeech: '必须放逐他！',
+            innerThought: '清除异己。',
+            mood: 'suspicious',
+          },
+          usage: turnUsage,
+          conversationId: convId,
+          sessionCumulativeUsage: cumulativeUsage,
+          resumedFromSession: Boolean(req.resumeConversationId),
+        };
+      }
+
+      return {
+        decision: {
+          moveTo: 'campfire',
+          action: 'rest',
+          innerThought: `第${req.day}天稳住局势。`,
+          mood: 'calm',
+        },
+        usage: turnUsage,
+        conversationId: convId,
+        sessionCumulativeUsage: cumulativeUsage,
+        resumedFromSession: Boolean(req.resumeConversationId),
+      };
+    };
+
+    const cleanupSpy = async (ids: string[]) => {
+      cleanedBatches.push([...ids]);
+    };
+
+    try {
+      // Part A: 3-day run with sessionReuse=true -> Day 1 creates sessions (0 cleaned), Day 2 resumes & exiles v4 (cleans sess-v4 only), Day 3 completes (cleans remaining v1/v2/v3)
+      const run = createGameRun({
+        villagerCount: 4,
+        totalDays: 3,
+        seed: 778899,
+        cleanupAgySessions: true,
+        sessionReuse: true,
+      });
+      assert.equal(run.config.sessionReuse, true);
+
+      await runSingleDay(run, runner, () => {}, undefined, cleanupSpy);
+
+      // Day 1 sent full prompts without resumeConversationId and saved session state without cleaning active sessions
+      const d1Reqs = seenRequests.filter((r) => r.day === 1);
+      assert.equal(d1Reqs.length, 4);
+      assert.ok(d1Reqs.every((r) => r.resumeConversationId === undefined));
+      assert.equal(cleanedBatches.flat().length, 0);
+      for (const v of run.villagers) {
+        assert.equal(v.agySessionId, `sess-${v.id}`);
+        assert.equal(v.agySessionModelId, v.modelId);
+        assert.equal(v.agySessionUsage?.inputTokens, 1500);
+        assert.equal(v.agySessionLastDay, 1);
+      }
+
+      // Day 2 automatically passes resumeConversationId + delta prompt + previousSessionUsage
+      await runSingleDay(run, runner, () => {}, undefined, cleanupSpy);
+      const d2Reqs = seenRequests.filter((r) => r.day === 2);
+      assert.equal(d2Reqs.length, 4);
+      for (const r of d2Reqs) {
+        const d1Match = d1Reqs.find((x) => x.villagerId === r.villagerId)!;
+        assert.equal(r.resumeConversationId, `sess-${r.villagerId}`);
+        assert.equal(r.hasFallbackFullPrompt, true);
+        assert.equal(r.previousInputTokens, 1500);
+        assert.ok(
+          r.promptLen < d1Match.promptLen * 0.55,
+          `expected Day 2 delta prompt < 55% of Day 1 full prompt for ${r.villagerId}`,
+        );
+      }
+
+      // v4 was exiled on Day 2 -> ONLY sess-v4 cleaned up immediately, v1..v3 remain active!
+      assert.equal(run.villagers[3].exiled, true);
+      assert.equal(run.villagers[3].agySessionId, undefined);
+      assert.equal(run.villagers[3].agySessionUsage, undefined);
+      assert.deepEqual(cleanedBatches.flat(), ['sess-v4']);
+      assert.equal(run.villagers[0].agySessionId, 'sess-v1');
+      assert.equal(run.villagers[0].agySessionUsage?.inputTokens, 1950);
+
+      // Day 3 completes the run -> remaining sessions (sess-v1, sess-v2, sess-v3) are cleaned up & cleared!
+      cleanedBatches.length = 0;
+      await runSingleDay(run, runner, () => {}, undefined, cleanupSpy);
+      assert.equal(run.status, 'completed');
+      const endCleaned = new Set(cleanedBatches.flat());
+      assert.ok(endCleaned.has('sess-v1'));
+      assert.ok(endCleaned.has('sess-v2'));
+      assert.ok(endCleaned.has('sess-v3'));
+      assert.ok(run.villagers.every((v) => v.agySessionId === undefined));
+
+      // Part B: deleteRun cleans up lingering persistent sessions (both in-memory and disk-only after restart)
+      cleanedBatches.length = 0;
+      const manager = new RunManager({
+        store,
+        runner,
+        cleanupConversations: cleanupSpy,
+      });
+      const created = manager.createRun({
+        villagerCount: 4,
+        totalDays: 5,
+        seed: 112233,
+        cleanupAgySessions: true,
+        sessionReuse: true,
+      });
+      manager.step(created.id);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(cleanedBatches.flat().length, 0);
+
+      // Reload via a fresh RunManager (not in memory map) to verify disk load before deleteRun!
+      manager.shutdown();
+      const freshManager = new RunManager({
+        store,
+        runner,
+        cleanupConversations: cleanupSpy,
+      });
+      assert.equal(freshManager.deleteRun(created.id), true);
+      const deletedCleaned = new Set(cleanedBatches.flat());
+      assert.ok(deletedCleaned.has('sess-v1'));
+      assert.ok(deletedCleaned.has('sess-v2'));
+      assert.ok(deletedCleaned.has('sess-v3'));
+      assert.ok(deletedCleaned.has('sess-v4'));
+      freshManager.shutdown();
+
+      // Part C: shutdownAndCleanup cleans active sessions and clears them from persisted runs
+      cleanedBatches.length = 0;
+      const shutdownManager = new RunManager({
+        store,
+        runner,
+        cleanupConversations: cleanupSpy,
+      });
+      const activeRun = shutdownManager.createRun({
+        villagerCount: 4,
+        totalDays: 5,
+        seed: 334455,
+        cleanupAgySessions: true,
+        sessionReuse: true,
+      });
+      shutdownManager.step(activeRun.id);
+      await new Promise((r) => setTimeout(r, 80));
+      assert.equal(cleanedBatches.flat().length, 0);
+
+      await shutdownManager.shutdownAndCleanup();
+      const shutdownCleaned = new Set(cleanedBatches.flat());
+      assert.ok(shutdownCleaned.has('sess-v1'));
+      assert.ok(shutdownCleaned.has('sess-v2'));
+      assert.ok(shutdownCleaned.has('sess-v3'));
+      assert.ok(shutdownCleaned.has('sess-v4'));
+      const persistedAfterShutdown = store.loadRun(activeRun.id);
+      assert.ok(persistedAfterShutdown);
+      assert.ok(
+        persistedAfterShutdown.villagers.every(
+          (v) => v.agySessionId === undefined,
+        ),
+      );
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
+
+  it('updates v.agySessionId and queues old broken session ID for cleanup when session rotates on fallback', async () => {
+    const cleanedBatches: string[][] = [];
+    const run = createGameRun({
+      villagerCount: 4,
+      totalDays: 5,
+      seed: 556677,
+      cleanupAgySessions: true,
+      sessionReuse: true,
+    });
+
+    const runner: AgyDecisionRunner = async (req) => {
+      if (req.day === 1) {
+        return {
+          decision: {
+            moveTo: 'campfire',
+            action: 'rest',
+            innerThought: '第一天。',
+            mood: 'calm',
+          },
+          usage: makeUsage(100),
+          conversationId: `old-sess-${req.villagerId}`,
+          sessionCumulativeUsage: makeUsage(100),
+        };
+      }
+
+      // Day 2: v1's old session failed and healed into a brand-new conversationId; v2 keeps old session + reports an extra orphan
+      if (req.villagerId === 'v1') {
+        assert.equal(req.resumeConversationId, 'old-sess-v1');
+        return {
+          decision: {
+            moveTo: 'shore',
+            action: 'gather',
+            resource: 'fish',
+            innerThought: '旧会话失效，已自愈重建。',
+            mood: 'hopeful',
+          },
+          usage: makeUsage(120),
+          conversationId: 'healed-sess-v1',
+          extraConversationIds: ['old-sess-v1'],
+          sessionCumulativeUsage: makeUsage(120),
+          resumedFromSession: false,
+        };
+      }
+
+      return {
+        decision: {
+          moveTo: 'campfire',
+          action: 'rest',
+          innerThought: '正常续聊。',
+          mood: 'calm',
+        },
+        usage: makeUsage(80),
+        conversationId: req.resumeConversationId,
+        extraConversationIds:
+          req.villagerId === 'v2' ? ['orphan-retry-v2', 'old-sess-v2'] : [],
+        sessionCumulativeUsage: makeUsage(180),
+        resumedFromSession: true,
+      };
+    };
+
+    const cleanupSpy = async (ids: string[]) => {
+      cleanedBatches.push([...ids]);
+    };
+
+    await runSingleDay(run, runner, () => {}, undefined, cleanupSpy);
+    assert.equal(run.villagers[0].agySessionId, 'old-sess-v1');
+    assert.equal(cleanedBatches.flat().length, 0);
+
+    await runSingleDay(run, runner, () => {}, undefined, cleanupSpy);
+
+    // v1 rotated to healed-sess-v1; old-sess-v1 was queued for cleanup while healed-sess-v1 was preserved!
+    assert.equal(run.villagers[0].agySessionId, 'healed-sess-v1');
+    assert.equal(run.villagers[0].agySessionLastDay, 2);
+
+    const allCleaned = cleanedBatches.flat();
+    assert.ok(allCleaned.includes('old-sess-v1'));
+    assert.equal(allCleaned.includes('healed-sess-v1'), false);
+
+    // v2's extraConversationIds cleaned orphan-retry-v2, and NEVER deleted active old-sess-v2!
+    assert.ok(allCleaned.includes('orphan-retry-v2'));
+    assert.equal(allCleaned.includes('old-sess-v2'), false);
+    assert.equal(run.villagers[1].agySessionId, 'old-sess-v2');
   });
 });

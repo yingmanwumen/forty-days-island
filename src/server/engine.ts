@@ -82,7 +82,11 @@ import {
   maybeTriggerFateDilemma,
   resolveFateDilemmaChoice,
 } from './mythic.js';
-import { buildChroniclePrompt, buildVillagerPrompt } from './prompts.js';
+import {
+  buildChroniclePrompt,
+  buildVillagerDeltaPrompt,
+  buildVillagerPrompt,
+} from './prompts.js';
 import { rollDailyRandomEvent } from './randomEvents.js';
 import {
   adjustRomance,
@@ -396,6 +400,10 @@ export function createGameRun(partialConfig: Partial<GameConfig> = {}): GameRun 
     cleanupAgySessions:
       typeof partialConfig.cleanupAgySessions === 'boolean'
         ? partialConfig.cleanupAgySessions
+        : true,
+    sessionReuse:
+      typeof partialConfig.sessionReuse === 'boolean'
+        ? partialConfig.sessionReuse
         : true,
     turnTimeoutSec,
     dayDelayMs,
@@ -946,6 +954,13 @@ export async function runSingleDay(
   const newRumors: RumorRecord[] = [];
   const dayUsage = emptyUsage();
   const ephemeralConversationIds: string[] = [];
+  const newlyCreatedSessionIds: string[] = [];
+  const preExistingSessionIds = new Set<string>(
+    run.villagers
+      .map((v) => v.agySessionId)
+      .filter((sid): sid is string => Boolean(sid && sid.trim())),
+  );
+  let aborted = false;
 
   try {
 
@@ -1294,23 +1309,33 @@ export async function runSingleDay(
   });
 
   // 2. Build prompts from the consistent dawn state BEFORE parallel AI calls.
-  const promptById = new Map<string, string>();
+  const sessionReuseEnabled = run.config.sessionReuse !== false;
+  const canResumeById = new Map<string, boolean>();
+  const fullPromptById = new Map<string, string>();
+  const deltaPromptById = new Map<string, string>();
   const validTargetsById = new Map<string, string[]>();
   const nameToId: Record<string, string> = {};
   for (const v of activeAtDawn) {
     nameToId[v.name] = v.id;
   }
   for (const v of activeAtDawn) {
-    promptById.set(
-      v.id,
-      buildVillagerPrompt({
-        run,
-        day,
-        weather,
-        villager: v,
-        dawnEvents,
-      }),
-    );
+    const canResume =
+      sessionReuseEnabled &&
+      Boolean(v.agySessionId) &&
+      (!v.agySessionModelId || v.agySessionModelId === v.modelId);
+    canResumeById.set(v.id, canResume);
+
+    const promptCtx = {
+      run,
+      day,
+      weather,
+      villager: v,
+      dawnEvents,
+    };
+    fullPromptById.set(v.id, buildVillagerPrompt(promptCtx));
+    if (canResume) {
+      deltaPromptById.set(v.id, buildVillagerDeltaPrompt(promptCtx));
+    }
     validTargetsById.set(
       v.id,
       activeAtDawn.filter((o) => o.id !== v.id).map((o) => o.id),
@@ -1320,9 +1345,10 @@ export async function runSingleDay(
   const decisions = new Map<string, VillagerDecision>();
   const emittedSpeechVillagerIds = new Set<string>();
 
-  // 3. Parallel AI Decision Phase with per-model cache-warm lead + concurrency pool.
+  // 3. Parallel AI Decision Phase with per-model cache-warm lead (fresh sessions only) + concurrency pool.
   const executeVillagerTurn = async (v: VillagerState): Promise<void> => {
     if (signal?.aborted) {
+      aborted = true;
       throw new AgyCallError('执行已中止', { aborted: true });
     }
 
@@ -1336,26 +1362,72 @@ export async function runSingleDay(
       villagerName: v.name,
     });
 
-    try {
-      const result = await runner({
-        modelId: v.modelId,
-        effort: v.effort,
-        prompt: promptById.get(v.id) ?? '',
-        timeoutSec: run.config.turnTimeoutSec,
-        validTargetIds: validTargetsById.get(v.id) ?? [],
-        targetNameToId: nameToId,
-        defaultZone: v.zone,
-        villagerId: v.id,
-        villagerName: v.name,
-        day,
-        signal,
-      });
+    const canResume = canResumeById.get(v.id) ?? false;
+    const fullPrompt = fullPromptById.get(v.id) ?? '';
+    const deltaPrompt = deltaPromptById.get(v.id);
 
-      if (result.conversationId) {
-        ephemeralConversationIds.push(result.conversationId);
-      }
-      if (result.extraConversationIds?.length) {
-        ephemeralConversationIds.push(...result.extraConversationIds);
+    try {
+      const result = await runner(
+        canResume
+          ? {
+              modelId: v.modelId,
+              effort: v.effort,
+              prompt: deltaPrompt ?? fullPrompt,
+              fallbackFullPrompt: fullPrompt,
+              resumeConversationId: v.agySessionId,
+              previousSessionUsage: v.agySessionUsage,
+              timeoutSec: run.config.turnTimeoutSec,
+              validTargetIds: validTargetsById.get(v.id) ?? [],
+              targetNameToId: nameToId,
+              defaultZone: v.zone,
+              villagerId: v.id,
+              villagerName: v.name,
+              day,
+              signal,
+            }
+          : {
+              modelId: v.modelId,
+              effort: v.effort,
+              prompt: fullPrompt,
+              timeoutSec: run.config.turnTimeoutSec,
+              validTargetIds: validTargetsById.get(v.id) ?? [],
+              targetNameToId: nameToId,
+              defaultZone: v.zone,
+              villagerId: v.id,
+              villagerName: v.name,
+              day,
+              signal,
+            },
+      );
+
+      if (sessionReuseEnabled && result.conversationId) {
+        if (v.agySessionId && v.agySessionId !== result.conversationId) {
+          ephemeralConversationIds.push(v.agySessionId);
+        }
+        if (!preExistingSessionIds.has(result.conversationId)) {
+          newlyCreatedSessionIds.push(result.conversationId);
+        }
+        v.agySessionId = result.conversationId;
+        v.agySessionModelId = v.modelId;
+        v.agySessionUsage = result.sessionCumulativeUsage
+          ? { ...result.sessionCumulativeUsage }
+          : { ...result.usage };
+        v.agySessionLastDay = day;
+
+        if (result.extraConversationIds?.length) {
+          for (const extraId of result.extraConversationIds) {
+            if (extraId && extraId !== result.conversationId) {
+              ephemeralConversationIds.push(extraId);
+            }
+          }
+        }
+      } else {
+        if (result.conversationId) {
+          ephemeralConversationIds.push(result.conversationId);
+        }
+        if (result.extraConversationIds?.length) {
+          ephemeralConversationIds.push(...result.extraConversationIds);
+        }
       }
 
       addUsage(dayUsage, result.usage);
@@ -1408,13 +1480,18 @@ export async function runSingleDay(
         (err instanceof AgyCallError && err.aborted) ||
         (err instanceof Error && err.name === 'AbortError')
       ) {
+        aborted = true;
         if (err instanceof AgyCallError) {
           if (err.usage) {
             addUsage(dayUsage, err.usage);
             addUsage(run.usage, err.usage);
           }
           if (err.conversationIds.length > 0) {
-            ephemeralConversationIds.push(...err.conversationIds);
+            for (const cid of err.conversationIds) {
+              if (!preExistingSessionIds.has(cid)) {
+                ephemeralConversationIds.push(cid);
+              }
+            }
           }
         }
         throw new AgyCallError('执行已中止', { aborted: true });
@@ -1429,6 +1506,13 @@ export async function runSingleDay(
         if (err.conversationIds.length > 0) {
           ephemeralConversationIds.push(...err.conversationIds);
         }
+      }
+      if (v.agySessionId) {
+        ephemeralConversationIds.push(v.agySessionId);
+        v.agySessionId = undefined;
+        v.agySessionModelId = undefined;
+        v.agySessionUsage = undefined;
+        v.agySessionLastDay = undefined;
       }
       addUsage(dayUsage, usageDelta);
       addUsage(run.usage, usageDelta);
@@ -1463,32 +1547,36 @@ export async function runSingleDay(
     }
   };
 
-  if (run.config.concurrency > 1 && activeAtDawn.length > 1) {
-    // Pick the first living villager per distinct modelId to warm that model's
-    // server-side prefix cache (Tier 0 + Tier 1 + Tier 2) before fanning out.
+  const freshVillagers = activeAtDawn.filter((v) => !canResumeById.get(v.id));
+  const resumedVillagers = activeAtDawn.filter((v) => canResumeById.get(v.id));
+
+  if (run.config.concurrency > 1 && freshVillagers.length > 1) {
+    // Only warm prefix cache for fresh sessions (!canResume); already-resumed
+    // hot sessions are independent and run concurrently without waiting.
     const seenModels = new Set<string>();
     const warmLeads: VillagerState[] = [];
-    const followers: VillagerState[] = [];
-    for (const v of activeAtDawn) {
+    const freshFollowers: VillagerState[] = [];
+    for (const v of freshVillagers) {
       if (!seenModels.has(v.modelId)) {
         seenModels.add(v.modelId);
         warmLeads.push(v);
       } else {
-        followers.push(v);
+        freshFollowers.push(v);
       }
     }
 
-    if (followers.length > 0) {
+    if (freshFollowers.length > 0) {
       await runWithConcurrency(
-        warmLeads,
+        [...warmLeads, ...resumedVillagers],
         run.config.concurrency,
         executeVillagerTurn,
       );
       if (signal?.aborted) {
+        aborted = true;
         throw new AgyCallError('执行已中止', { aborted: true });
       }
       await runWithConcurrency(
-        followers,
+        freshFollowers,
         run.config.concurrency,
         executeVillagerTurn,
       );
@@ -1508,6 +1596,7 @@ export async function runSingleDay(
   }
 
   if (signal?.aborted) {
+    aborted = true;
     throw new AgyCallError('执行已中止', { aborted: true });
   }
 
@@ -2387,6 +2476,18 @@ export async function runSingleDay(
     run.ending = buildEndingSummary(run);
   }
 
+  // Retire persistent agy sessions for dead/exiled villagers, or for everyone once completed.
+  for (const v of run.villagers) {
+    if (!v.agySessionId) continue;
+    if (!v.alive || v.exiled || run.status === 'completed') {
+      ephemeralConversationIds.push(v.agySessionId);
+      v.agySessionId = undefined;
+      v.agySessionModelId = undefined;
+      v.agySessionUsage = undefined;
+      v.agySessionLastDay = undefined;
+    }
+  }
+
   const triggeredDilemma = maybeTriggerFateDilemma(run, {
     day,
     weather,
@@ -2423,7 +2524,10 @@ export async function runSingleDay(
 
   return snapshot;
   } finally {
-    // Best-effort cleanup of all ephemeral agy sessions, including on mid-day abort.
+    if (aborted || signal?.aborted) {
+      ephemeralConversationIds.push(...newlyCreatedSessionIds);
+    }
+    // Best-effort cleanup of all ephemeral/retired agy sessions, including on mid-day abort.
     if (run.config.cleanupAgySessions && ephemeralConversationIds.length > 0) {
       void cleanupConversations(ephemeralConversationIds);
     }
@@ -2542,6 +2646,15 @@ export class RunManager {
 
   deleteRun(id: string): boolean {
     const entry = this.managed.get(id);
+    const runToClean = entry?.run ?? this.store.loadRun(id);
+    if (runToClean?.config.cleanupAgySessions) {
+      const sessionIds = runToClean.villagers
+        .map((v) => v.agySessionId)
+        .filter((sid): sid is string => Boolean(sid && sid.trim()));
+      if (sessionIds.length > 0) {
+        void this.cleanupConversations(sessionIds);
+      }
+    }
     if (entry) {
       entry.autoPlay = false;
       this.clearNextDayTimer(entry);
@@ -3081,6 +3194,12 @@ export class RunManager {
         entry.autoPlay = false;
         entry.run.thinkingVillagerIds = [];
         entry.run.status = 'failed';
+        if (entry.run.config.cleanupAgySessions) {
+          const failedSessionIds = this.clearAndCollectSessionIds(entry.run);
+          if (failedSessionIds.length > 0) {
+            void this.cleanupConversations(failedSessionIds);
+          }
+        }
         entry.run.updatedAt = new Date().toISOString();
         this.store.saveRun(entry.run);
         this.broadcast(entry, {
@@ -3116,12 +3235,50 @@ export class RunManager {
     }
   }
 
+  private clearAndCollectSessionIds(run: GameRun): string[] {
+    const ids: string[] = [];
+    for (const v of run.villagers) {
+      if (v.agySessionId?.trim()) {
+        ids.push(v.agySessionId.trim());
+      }
+      v.agySessionId = undefined;
+      v.agySessionModelId = undefined;
+      v.agySessionUsage = undefined;
+      v.agySessionLastDay = undefined;
+    }
+    return ids;
+  }
+
   shutdown(): void {
     for (const entry of this.managed.values()) {
       entry.autoPlay = false;
       this.clearNextDayTimer(entry);
       entry.abortController?.abort();
       entry.subscribers.clear();
+    }
+  }
+
+  async shutdownAndCleanup(): Promise<void> {
+    const sessionIds: string[] = [];
+    for (const entry of this.managed.values()) {
+      entry.autoPlay = false;
+      this.clearNextDayTimer(entry);
+      entry.abortController?.abort();
+      entry.subscribers.clear();
+      if (entry.run.config.cleanupAgySessions) {
+        const ids = this.clearAndCollectSessionIds(entry.run);
+        if (ids.length > 0) {
+          sessionIds.push(...ids);
+          try {
+            this.store.saveRun(entry.run);
+          } catch {
+            // ignore disk errors during shutdown
+          }
+        }
+      }
+    }
+    if (sessionIds.length > 0) {
+      await this.cleanupConversations(sessionIds);
     }
   }
 }

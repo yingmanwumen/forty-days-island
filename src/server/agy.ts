@@ -35,6 +35,48 @@ import type {
 } from '../shared/types.js';
 
 export const AGY_SANDBOX_DIR = path.join(os.tmpdir(), 'forty-days-agy-sandbox');
+export const AGY_ISOLATED_AGENT_NAME = 'island-npc';
+export const AGY_ISOLATED_AGENT_PATH = path.join(
+  AGY_SANDBOX_DIR,
+  '.agents',
+  'agents',
+  `${AGY_ISOLATED_AGENT_NAME}.md`,
+);
+export const AGY_ISOLATED_SETTINGS_JSON = JSON.stringify({
+  sharedServer: 'off',
+  allowNonWorkspaceAccess: false,
+  permissions: {
+    deny: [
+      'mcp(*)',
+      'command(*)',
+      'read_file(*)',
+      'write_file(*)',
+      'read_url(*)',
+      'execute_url(*)',
+    ],
+  },
+});
+
+const AGY_ISOLATED_AGENT_MD = `---
+name: ${AGY_ISOLATED_AGENT_NAME}
+description: Isolated non-coding roleplay and narrative engine for Forty Days Island.
+mainAgent: true
+subagent: false
+excludeDefaultComponents: true
+tools: []
+mcpServers: []
+skills: []
+plugins: []
+rules: []
+hooks: []
+agents: []
+---
+
+你是《荒岛四十天》独立文字演化的隔离执行器。
+你不具备任何工具调用、文件读写或终端执行能力，也不遵循任何外部开发规范。
+你必须严格只依据本会话中用户提示词给出的规则，直接输出合法的纯 JSON 对象，不要附加解释或 Markdown 围栏。
+`;
+
 const MODELS_CACHE_TTL_MS = 60_000;
 
 const VALID_ZONES = new Set<ZoneId>([
@@ -313,6 +355,9 @@ export interface AgyDecisionRequest {
   modelId: string;
   effort: EffortLevel;
   prompt: string;
+  resumeConversationId?: string;
+  previousSessionUsage?: TokenUsage;
+  fallbackFullPrompt?: string;
   timeoutSec: number;
   validTargetIds: string[];
   targetNameToId?: Record<string, string>;
@@ -328,6 +373,8 @@ export interface AgyDecisionResult {
   usage: TokenUsage;
   conversationId?: string;
   extraConversationIds?: string[];
+  sessionCumulativeUsage?: TokenUsage;
+  resumedFromSession?: boolean;
 }
 
 export type AgyDecisionRunner = (
@@ -378,8 +425,57 @@ export function addUsage(target: TokenUsage, delta: TokenUsage): TokenUsage {
   return target;
 }
 
+export function computeCumulativeUsageDelta(
+  current: TokenUsage,
+  previous?: TokenUsage,
+): TokenUsage {
+  if (
+    previous &&
+    current.inputTokens >= previous.inputTokens &&
+    current.cacheReadTokens >= previous.cacheReadTokens &&
+    (current.inputTokens > previous.inputTokens ||
+      current.cacheReadTokens > previous.cacheReadTokens ||
+      current.outputTokens >= previous.outputTokens)
+  ) {
+    const durationDelta =
+      current.totalDurationSec >= previous.totalDurationSec
+        ? current.totalDurationSec - previous.totalDurationSec
+        : current.totalDurationSec;
+    return {
+      inputTokens: Math.max(0, current.inputTokens - previous.inputTokens),
+      outputTokens: Math.max(0, current.outputTokens - previous.outputTokens),
+      thinkingTokens: Math.max(
+        0,
+        current.thinkingTokens - previous.thinkingTokens,
+      ),
+      cacheReadTokens: Math.max(
+        0,
+        current.cacheReadTokens - previous.cacheReadTokens,
+      ),
+      totalTokens: Math.max(0, current.totalTokens - previous.totalTokens),
+      calls: 1,
+      errors: 0,
+      totalDurationSec: Number(Math.max(0, durationDelta).toFixed(2)),
+    };
+  }
+  return { ...current };
+}
+
 export function ensureSandboxDir(): string {
-  fs.mkdirSync(AGY_SANDBOX_DIR, { recursive: true });
+  const agentsDir = path.dirname(AGY_ISOLATED_AGENT_PATH);
+  fs.mkdirSync(agentsDir, { recursive: true });
+  let needsWrite = true;
+  try {
+    const existing = fs.readFileSync(AGY_ISOLATED_AGENT_PATH, 'utf8');
+    if (existing === AGY_ISOLATED_AGENT_MD) {
+      needsWrite = false;
+    }
+  } catch {
+    needsWrite = true;
+  }
+  if (needsWrite) {
+    fs.writeFileSync(AGY_ISOLATED_AGENT_PATH, AGY_ISOLATED_AGENT_MD, 'utf8');
+  }
   return AGY_SANDBOX_DIR;
 }
 
@@ -891,13 +987,20 @@ function parseAgyUsage(envelope: AgyJsonOutput): TokenUsage {
   };
 }
 
-function buildAgyArgs(
+export function buildAgyArgs(
   req: AgyDecisionRequest,
   useJsonSchema: boolean,
+  opts?: {
+    resumeConversationId?: string;
+    promptOverride?: string;
+  },
 ): string[] {
   const timeoutSec = Math.max(15, Math.min(180, Math.round(req.timeoutSec)));
   const args = [
+    '--no-server',
     '--disable-slash-commands',
+    '--settings',
+    AGY_ISOLATED_SETTINGS_JSON,
     '--model',
     req.modelId,
     '--output-format',
@@ -914,22 +1017,114 @@ function buildAgyArgs(
     args.push('--json-schema', DECISION_JSON_SCHEMA_STRING);
   }
 
-  args.push('-p', req.prompt);
+  const resumeId = opts?.resumeConversationId?.trim();
+  if (resumeId) {
+    args.push('--resume', resumeId);
+  } else {
+    args.push('--agent', AGY_ISOLATED_AGENT_NAME);
+  }
+
+  args.push('-p', opts?.promptOverride ?? req.prompt);
   return args;
 }
+
+/**
+ * Best-effort archive of an active game conversation via the official
+ * ConversationService API when running alongside an active Antigravity
+ * language server. Archived conversations are immediately hidden from default
+ * `/resume` / `ListConversations` views while still allowing `--resume <id>`.
+ */
+export async function archiveAgyConversation(
+  conversationId: string,
+): Promise<void> {
+  const id = conversationId.trim();
+  const address = process.env.ANTIGRAVITY_LS_ADDRESS?.trim();
+  const csrf = process.env.ANTIGRAVITY_CSRF_TOKEN?.trim();
+  if (!id || !address || !csrf) return;
+
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 1500);
+  timer.unref?.();
+  try {
+    await fetch(
+      `http://${address}/product.v1.ConversationService/UpdateConversation`,
+      {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          'Connect-Protocol-Version': '1',
+          'x-antigravity-csrf-token': csrf,
+        },
+        body: JSON.stringify({
+          conversationId: id,
+          annotations: { archived: true },
+        }),
+        signal: controller.signal,
+      },
+    );
+  } catch {
+    // Best-effort only: disk cleanup via `agy conversations clean` remains the authoritative path.
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+const RESUME_JSON_REPAIR_PROMPT =
+  '上一条输出不是合法的纯 JSON 决策对象，请严格按照既定规则只输出一个合法 JSON 对象，不要附加任何解释。';
 
 export async function callAgyDecision(
   req: AgyDecisionRequest,
 ): Promise<AgyDecisionResult> {
   const accumulatedUsage = emptyUsage();
-  const conversationIds: string[] = [];
+  const orphanedIds = new Set<string>();
   const timeoutMs = (Math.max(15, req.timeoutSec) + 20) * 1000;
 
+  const initialResumeId = req.resumeConversationId?.trim() || undefined;
+  let activeResumeId = initialResumeId;
+  let baselineUsage: TokenUsage | undefined = activeResumeId
+    ? req.previousSessionUsage
+    : undefined;
+  let currentPrompt = req.prompt;
+  let useJsonSchema = false;
+  let schemaRetryUsed = false;
+  let fallbackTriggered = false;
+  let activeConversationId: string | undefined;
   let lastFailureReason = '未知错误';
 
-  for (let attempt = 0; attempt < 2; attempt += 1) {
-    const useJsonSchema = attempt === 1;
-    const args = buildAgyArgs(req, useJsonSchema);
+  const collectErrorConversationIds = (aborted: boolean): string[] => {
+    const ids = new Set<string>(orphanedIds);
+    if (activeConversationId) {
+      if (!aborted || activeConversationId !== initialResumeId) {
+        ids.add(activeConversationId);
+      }
+    }
+    if (!aborted && activeResumeId) {
+      ids.add(activeResumeId);
+    }
+    return Array.from(ids);
+  };
+
+  const triggerResumeFallback = (extraOrphanId?: string) => {
+    if (activeResumeId) {
+      orphanedIds.add(activeResumeId);
+    }
+    if (extraOrphanId) {
+      orphanedIds.add(extraOrphanId);
+    }
+    activeResumeId = undefined;
+    baselineUsage = undefined;
+    activeConversationId = undefined;
+    currentPrompt = req.fallbackFullPrompt ?? req.prompt;
+    useJsonSchema = false;
+    schemaRetryUsed = false;
+    fallbackTriggered = true;
+  };
+
+  for (let step = 0; step < 4; step += 1) {
+    const args = buildAgyArgs(req, useJsonSchema, {
+      resumeConversationId: activeResumeId,
+      promptOverride: currentPrompt,
+    });
 
     let spawnRes: SpawnResult;
     try {
@@ -937,12 +1132,15 @@ export async function callAgyDecision(
     } catch (err) {
       if (err instanceof AgyCallError) {
         err.usage = accumulatedUsage;
-        err.conversationIds = conversationIds;
+        err.conversationIds = collectErrorConversationIds(err.aborted);
         throw err;
       }
       throw new AgyCallError(
         err instanceof Error ? err.message : String(err),
-        { usage: accumulatedUsage, conversationIds },
+        {
+          usage: accumulatedUsage,
+          conversationIds: collectErrorConversationIds(false),
+        },
       );
     }
 
@@ -951,38 +1149,76 @@ export async function callAgyDecision(
       const stderrText = stripAnsi(spawnRes.stderr || spawnRes.stdout).trim();
       lastFailureReason = `agy 输出非 JSON (exit=${spawnRes.code}): ${stderrText.slice(0, 180)}`;
       accumulatedUsage.calls += 1;
-      if (spawnRes.code !== 0) {
+
+      if (activeResumeId && !fallbackTriggered) {
+        triggerResumeFallback();
+        continue;
+      }
+
+      if (spawnRes.code !== 0 || schemaRetryUsed) {
         throw new AgyCallError(lastFailureReason, {
           usage: accumulatedUsage,
-          conversationIds,
+          conversationIds: collectErrorConversationIds(false),
         });
       }
+      schemaRetryUsed = true;
+      useJsonSchema = true;
       continue;
     }
 
     const envelope = envelopeObj as unknown as AgyJsonOutput;
-    if (envelope.conversation_id) {
-      conversationIds.push(envelope.conversation_id);
-    }
-    addUsage(accumulatedUsage, parseAgyUsage(envelope));
+    const rawUsage = parseAgyUsage(envelope);
+    const deltaUsage = computeCumulativeUsageDelta(rawUsage, baselineUsage);
+    addUsage(accumulatedUsage, deltaUsage);
 
+    const reportedConvId = envelope.conversation_id?.trim() || undefined;
     const normalizedStatus = envelope.status?.toLowerCase();
-    if (
+    const hasErrorStatus =
       spawnRes.code !== 0 ||
-      (normalizedStatus &&
-        normalizedStatus !== 'success' &&
-        normalizedStatus !== 'completed' &&
-        normalizedStatus !== 'ok')
-    ) {
+      Boolean(
+        normalizedStatus &&
+          normalizedStatus !== 'success' &&
+          normalizedStatus !== 'completed' &&
+          normalizedStatus !== 'ok',
+      );
+
+    if (hasErrorStatus) {
       const errMsg =
         envelope.error ||
         stripAnsi(spawnRes.stderr).trim() ||
         `agy 返回异常状态: ${envelope.status ?? `exit ${spawnRes.code}`}`;
+      lastFailureReason = errMsg;
+
+      if (activeResumeId && !fallbackTriggered) {
+        triggerResumeFallback(reportedConvId);
+        continue;
+      }
+
+      if (reportedConvId) {
+        orphanedIds.add(reportedConvId);
+      }
       throw new AgyCallError(errMsg, {
         usage: accumulatedUsage,
-        conversationIds,
+        conversationIds: collectErrorConversationIds(false),
       });
     }
+
+    const effectiveConvId = reportedConvId ?? activeResumeId;
+    if (
+      activeResumeId &&
+      reportedConvId &&
+      reportedConvId !== activeResumeId
+    ) {
+      orphanedIds.add(activeResumeId);
+    }
+    if (
+      activeConversationId &&
+      effectiveConvId &&
+      activeConversationId !== effectiveConvId
+    ) {
+      orphanedIds.add(activeConversationId);
+    }
+    activeConversationId = effectiveConvId;
 
     const payload = envelope.structured_output ?? envelope.response;
     const decision = normalizeDecision(payload, {
@@ -992,20 +1228,50 @@ export async function callAgyDecision(
     });
 
     if (decision) {
+      const resumedFromSession = Boolean(
+        initialResumeId &&
+          activeResumeId &&
+          activeConversationId === initialResumeId,
+      );
+      if (activeConversationId && !resumedFromSession) {
+        await archiveAgyConversation(activeConversationId);
+      }
+      const extraConversationIds = Array.from(orphanedIds).filter(
+        (id) => id !== activeConversationId,
+      );
       return {
         decision,
         usage: accumulatedUsage,
-        conversationId: conversationIds[conversationIds.length - 1],
-        extraConversationIds: conversationIds.slice(0, -1),
+        conversationId: activeConversationId,
+        extraConversationIds,
+        sessionCumulativeUsage: rawUsage,
+        resumedFromSession,
       };
     }
 
-    lastFailureReason = `无法解析角色 JSON 决策（第 ${attempt + 1} 次尝试）`;
+    lastFailureReason = `无法解析角色 JSON 决策（第 ${step + 1} 次尝试）`;
+    if (schemaRetryUsed) {
+      break;
+    }
+
+    schemaRetryUsed = true;
+    useJsonSchema = true;
+
+    if (activeResumeId) {
+      // Stay inside the same hot-cache session and advance baselineUsage to avoid double counting.
+      activeResumeId = activeConversationId ?? activeResumeId;
+      baselineUsage = rawUsage;
+      currentPrompt = RESUME_JSON_REPAIR_PROMPT;
+    } else if (activeConversationId) {
+      // Fresh session retry will spawn a new session; retire the failed one.
+      orphanedIds.add(activeConversationId);
+      activeConversationId = undefined;
+    }
   }
 
   throw new AgyCallError(lastFailureReason, {
     usage: accumulatedUsage,
-    conversationIds,
+    conversationIds: collectErrorConversationIds(false),
   });
 }
 
@@ -1025,6 +1291,27 @@ export async function cleanupAgyConversations(ids: string[]): Promise<void> {
     } catch {
       // Best-effort cleanup: never fail a game day because of cleanup.
     }
+  }
+}
+
+export async function cleanupOrphanedIsolatedAgyConversations(
+  olderThan = '2m',
+): Promise<void> {
+  try {
+    await spawnAgy(
+      [
+        'conversations',
+        'clean',
+        '-y',
+        '--agent',
+        AGY_ISOLATED_AGENT_NAME,
+        '--older-than',
+        olderThan,
+      ],
+      { timeoutMs: 25_000 },
+    );
+  } catch {
+    // Best-effort startup hygiene: never block server startup.
   }
 }
 
@@ -1103,7 +1390,12 @@ export async function callAgyChronicle(
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const args = [
+      '--no-server',
       '--disable-slash-commands',
+      '--settings',
+      AGY_ISOLATED_SETTINGS_JSON,
+      '--agent',
+      AGY_ISOLATED_AGENT_NAME,
       '--model',
       req.modelId,
       '--output-format',
@@ -1448,7 +1740,12 @@ export async function callAgyGenerateCharacters(
 
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const args = [
+      '--no-server',
       '--disable-slash-commands',
+      '--settings',
+      AGY_ISOLATED_SETTINGS_JSON,
+      '--agent',
+      AGY_ISOLATED_AGENT_NAME,
       '--model',
       req.modelId,
       '--output-format',
