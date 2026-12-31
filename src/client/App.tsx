@@ -493,6 +493,20 @@ export function App() {
     tabRefs.current[next]?.focus();
   };
 
+  const view = useMemo(
+    () =>
+      run
+        ? deriveTheaterView(
+            run,
+            replayDay,
+            liveDay,
+            liveEvents,
+            liveAppliedInterventions,
+          )
+        : null,
+    [run, replayDay, liveDay, liveEvents, liveAppliedInterventions],
+  );
+
   if (loadingRun) {
     return (
       <div className="loading-screen">
@@ -501,7 +515,7 @@ export function App() {
     );
   }
 
-  if (!run) {
+  if (!run || !view) {
     return (
       <Lobby
         scenarios={presets?.scenarios}
@@ -511,14 +525,6 @@ export function App() {
       />
     );
   }
-
-  const view = deriveTheaterView(
-    run,
-    replayDay,
-    liveDay,
-    liveEvents,
-    liveAppliedInterventions,
-  );
   const weatherMeta = WEATHER_META[view.weather];
   const statusMeta = RUN_STATUS_META[run.status] ?? RUN_STATUS_META.idle;
   const selectedVillager =
